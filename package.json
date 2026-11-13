@@ -1,0 +1,70 @@
+{
+  "name": "@chillcrab/app-check",
+  "version": "1.0.0",
+  "description": "Apple App Attest and Android Play Integrity (or hardware key attestation) for Node.js backends, in TypeScript. Attest once, then verify short-lived, device-bound tokens statelessly at any scale.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ChillCrabLtd/app-check-lib.git"
+  },
+  "homepage": "https://github.com/ChillCrabLtd/app-check-lib#readme",
+  "bugs": {
+    "url": "https://github.com/ChillCrabLtd/app-check-lib/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "examples/backend/*.ts",
+    "examples/backend/.env.example",
+    "examples/android/*.kt",
+    "examples/ios/*.swift",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.build.json",
+    "test": "vitest run",
+    "example:backend": "npm run build && node --env-file-if-exists=examples/backend/.env examples/backend/server.ts",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "keywords": [
+    "app-attest",
+    "android-key-attestation",
+    "play-integrity",
+    "devicecheck",
+    "app-check",
+    "nodejs"
+  ],
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "devDependencies": {
+    "@peculiar/x509": "^3.1.0",
+    "@types/node": "^26.6.11",
+    "reflect-metadata": "^0.2.2",
+    "tsdown": "^0.23.8",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

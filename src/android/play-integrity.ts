@@ -1,0 +1,472 @@
+import { AppCheckError } from '../errors';
+import { base64Decode, base64UrlEncode, concatBytes, equalBytes, pemToDer, utf8, utf8Decode } from '../util/bytes';
+import { importEcPublicKey, sha256, src, verifyEcdsa } from '../util/crypto';
+
+export type AppRecognitionVerdict = 'PLAY_RECOGNIZED' | 'UNRECOGNIZED_VERSION' | 'UNEVALUATED';
+export type DeviceRecognitionLabel =
+  | 'MEETS_BASIC_INTEGRITY'
+  | 'MEETS_DEVICE_INTEGRITY'
+  | 'MEETS_STRONG_INTEGRITY'
+  | 'MEETS_VIRTUAL_INTEGRITY';
+export type AppLicensingVerdict = 'LICENSED' | 'UNLICENSED' | 'UNEVALUATED';
+export type PlayProtectVerdict = 'NO_ISSUES' | 'NO_DATA' | 'POSSIBLE_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK' | 'UNEVALUATED';
+
+/**
+ * The decoded payload of a Play Integrity token: Google's `tokenPayloadExternal`.
+ * Only the fields this library checks are typed; the rest are kept as received.
+ */
+export interface IntegrityVerdict {
+  requestDetails?: {
+    requestPackageName?: string;
+    /** Classic requests: the nonce the app passed, base64url. */
+    nonce?: string;
+    /** Standard requests: the request hash the app passed. */
+    requestHash?: string;
+    timestampMillis?: string | number;
+  };
+  appIntegrity?: {
+    appRecognitionVerdict?: AppRecognitionVerdict;
+    packageName?: string;
+    /** SHA-256 digests of the app signing certificates, base64url. */
+    certificateSha256Digest?: string[];
+    versionCode?: string | number;
+  };
+  deviceIntegrity?: {
+    deviceRecognitionVerdict?: DeviceRecognitionLabel[];
+    recentDeviceActivity?: { deviceActivityLevel?: string };
+    deviceAttributes?: { sdkVersion?: number };
+  };
+  accountDetails?: { appLicensingVerdict?: AppLicensingVerdict };
+  environmentDetails?: {
+    playProtectVerdict?: PlayProtectVerdict;
+    appAccessRiskVerdict?: { appsDetected?: string[] };
+  };
+  testingDetails?: { isTestingResponse?: boolean };
+  [field: string]: unknown;
+}
+
+/** The response encryption keys from Play Console, to decode classic tokens without calling Google. */
+export interface PlayIntegrityResponseKeys {
+  /** Base64 AES-256 key ("Decryption key" in Play Console). */
+  decryptionKey: string;
+  /** Base64 EC P-256 public key, SubjectPublicKeyInfo ("Verification key" in Play Console). */
+  verificationKey: string;
+}
+
+/** A Google Cloud service account key, as the downloaded JSON file has it. */
+export interface ServiceAccountKey {
+  client_email: string;
+  /** PKCS #8 PEM. */
+  private_key: string;
+  token_uri?: string;
+}
+
+/** Decoding through Google's `decodeIntegrityToken` endpoint. */
+export interface PlayIntegrityGoogleApi {
+  /**
+   * The service account of the Google Cloud project linked to the app in Play Console:
+   * the key file's contents, as a string or parsed. Not needed with `getAccessToken`.
+   */
+  serviceAccount?: string | ServiceAccountKey;
+  /**
+   * Supplies an OAuth 2.0 access token with the `https://www.googleapis.com/auth/playintegrity`
+   * scope, e.g. from `google-auth-library` or workload identity. Takes precedence over `serviceAccount`.
+   */
+  getAccessToken?: () => Promise<string>;
+  /** Override for tests or custom egress. Defaults to the global `fetch`. */
+  fetch?: typeof fetch;
+}
+
+/** What a Play Integrity verdict must show, as `evaluateIntegrityVerdict` applies it. */
+export interface IntegrityVerdictPolicy {
+  packageNames: string[];
+  /** The value the app put in `nonce` or `requestHash`: see `playIntegrityRequestHash`. */
+  requestHash: string;
+  certificateDigests: Uint8Array[];
+  appRecognition: AppRecognitionVerdict[];
+  /** Any of these labels is enough. */
+  deviceIntegrity: DeviceRecognitionLabel[];
+  requireLicensed: boolean;
+  /** When set, the Play Protect verdict must be one of these. */
+  playProtect?: PlayProtectVerdict[];
+  allowTestResponses: boolean;
+  nowMs: number;
+  /** How old the verdict may be. */
+  maxAgeMs: number;
+  clockSkewMs: number;
+}
+
+export const APP_RECOGNITION_VERDICTS: readonly AppRecognitionVerdict[] = ['PLAY_RECOGNIZED', 'UNRECOGNIZED_VERSION', 'UNEVALUATED'];
+export const DEVICE_RECOGNITION_LABELS: readonly DeviceRecognitionLabel[] = [
+  'MEETS_BASIC_INTEGRITY',
+  'MEETS_DEVICE_INTEGRITY',
+  'MEETS_STRONG_INTEGRITY',
+  'MEETS_VIRTUAL_INTEGRITY',
+];
+export const PLAY_PROTECT_VERDICTS: readonly PlayProtectVerdict[] = [
+  'NO_ISSUES',
+  'NO_DATA',
+  'POSSIBLE_RISK',
+  'MEDIUM_RISK',
+  'HIGH_RISK',
+  'UNEVALUATED',
+];
+
+const BINDING_CONTEXT = 'app-check:play-integrity:v1\n';
+const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
+const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
+const DECODE_URL = 'https://playintegrity.googleapis.com/v1/';
+const FETCH_TIMEOUT_MS = 10_000;
+/** Access tokens are renewed this long before Google says they expire. */
+const ACCESS_TOKEN_MARGIN_MS = 5 * 60 * 1000;
+const MAX_TOKEN_LENGTH = 32_768;
+
+/**
+ * The value an app passes as the Play Integrity `nonce` (classic request) or
+ * `requestHash` (standard request): base64url (unpadded) of
+ * SHA-256(`"app-check:play-integrity:v1\n" + challenge + "\n"` as UTF-8, followed by
+ * the device key's SubjectPublicKeyInfo). It ties the verdict to one challenge and one
+ * device key, so a verdict cannot be reused for another key.
+ */
+export async function playIntegrityRequestHash(challenge: string, publicKey: Uint8Array): Promise<string> {
+  return base64UrlEncode(await sha256(concatBytes(utf8(`${BINDING_CONTEXT}${challenge}\n`), publicKey)));
+}
+
+/** Decodes a Play Integrity token into its verdict. */
+export interface IntegrityTokenDecoder {
+  /** `packageName` is the app the token is for, when known; Google's endpoint needs it. */
+  decode(token: string, packageName: string | undefined): Promise<IntegrityVerdict>;
+}
+
+/**
+ * Decrypts and verifies a classic Play Integrity token locally, with the response
+ * keys from Play Console: a JWE (A256KW, A256GCM) wrapping a JWS (ES256). Standard
+ * requests are encrypted with Google's own keys and can only be decoded by Google.
+ */
+export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
+  private readonly decryptionKey: Uint8Array;
+  private readonly verificationKey: Uint8Array;
+  private keys?: { unwrap: CryptoKey; verify: CryptoKey };
+
+  constructor(keys: PlayIntegrityResponseKeys) {
+    let decryptionKey: Uint8Array | undefined;
+    let verificationKey: Uint8Array | undefined;
+    try {
+      decryptionKey = base64Decode(keys.decryptionKey);
+      verificationKey = pemToDer(keys.verificationKey);
+    } catch {
+      // reported below
+    }
+    if (!decryptionKey || decryptionKey.length !== 32) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys.decryptionKey must be a base64 AES-256 key');
+    }
+    if (!verificationKey || verificationKey.length < 64) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys.verificationKey must be a base64 EC public key');
+    }
+    this.decryptionKey = decryptionKey;
+    this.verificationKey = verificationKey;
+  }
+
+  private async importKeys(): Promise<{ unwrap: CryptoKey; verify: CryptoKey }> {
+    if (this.keys) return this.keys;
+    let verify: CryptoKey;
+    try {
+      verify = await importEcPublicKey(this.verificationKey, 'P-256');
+    } catch (error) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys.verificationKey is not an EC P-256 public key', {
+        cause: error,
+      });
+    }
+    const unwrap = await crypto.subtle.importKey('raw', src(this.decryptionKey), 'AES-KW', false, ['unwrapKey']);
+    this.keys = { unwrap, verify };
+    return this.keys;
+  }
+
+  async decode(token: string): Promise<IntegrityVerdict> {
+    const keys = await this.importKeys();
+    const rejected = (reason: string) => new AppCheckError('attestation_rejected', `integrity token ${reason}`);
+    const parts = token.length <= MAX_TOKEN_LENGTH ? token.trim().split('.') : [];
+    if (parts.length !== 5) throw rejected('is not a JWE');
+
+    let jws: string;
+    try {
+      const header = JSON.parse(utf8Decode(base64Decode(parts[0])));
+      if (header?.alg !== 'A256KW' || header?.enc !== 'A256GCM' || header?.zip !== undefined) throw new Error('header');
+      const contentKey = await crypto.subtle.unwrapKey(
+        'raw',
+        src(base64Decode(parts[1])),
+        keys.unwrap,
+        'AES-KW',
+        'AES-GCM',
+        false,
+        ['decrypt'],
+      );
+      const plaintext = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: src(base64Decode(parts[2])),
+          // The protected header, exactly as transmitted, is the additional authenticated data.
+          additionalData: src(utf8(parts[0])),
+          tagLength: 128,
+        },
+        contentKey,
+        src(concatBytes(base64Decode(parts[3]), base64Decode(parts[4]))),
+      );
+      jws = utf8Decode(new Uint8Array(plaintext));
+    } catch {
+      throw rejected('could not be decrypted with the configured decryption key');
+    }
+
+    const signed = jws.split('.');
+    if (signed.length !== 3) throw rejected('does not contain a JWS');
+    let payload: unknown;
+    try {
+      const header = JSON.parse(utf8Decode(base64Decode(signed[0])));
+      if (header?.alg !== 'ES256') throw new Error('alg');
+      const valid = await verifyEcdsa(keys.verify, 'SHA-256', base64Decode(signed[2]), utf8(`${signed[0]}.${signed[1]}`));
+      if (!valid) throw new Error('signature');
+      payload = JSON.parse(utf8Decode(base64Decode(signed[1])));
+    } catch {
+      throw rejected('signature does not verify with the configured verification key');
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw rejected('payload is not an object');
+    return payload as IntegrityVerdict;
+  }
+}
+
+/**
+ * Decodes tokens through Google's `decodeIntegrityToken` endpoint, which works for
+ * both classic and standard requests. Each call counts against the app's daily
+ * Play Integrity quota.
+ */
+export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
+  private readonly fetch: typeof fetch;
+  private readonly serviceAccount?: ServiceAccountKey;
+  private accessToken?: { value: string; renewAt: number };
+  private pendingToken?: Promise<string>;
+  private signingKey?: CryptoKey;
+
+  constructor(
+    private readonly options: PlayIntegrityGoogleApi,
+    private readonly now: () => number,
+  ) {
+    this.fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    if (!options.getAccessToken) {
+      this.serviceAccount = parseServiceAccount(options.serviceAccount);
+    }
+  }
+
+  async decode(token: string, packageName: string | undefined): Promise<IntegrityVerdict> {
+    if (!packageName) {
+      throw new AppCheckError('invalid_request', 'packageName is required when several packages are configured');
+    }
+    if (token.length > MAX_TOKEN_LENGTH) throw new AppCheckError('attestation_rejected', 'integrity token is too long');
+    const url = `${DECODE_URL}${encodeURIComponent(packageName)}:decodeIntegrityToken`;
+    for (let attempt = 0; ; attempt++) {
+      const { value, cached } = await this.currentAccessToken();
+      const response = await this.call(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${value}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ integrityToken: token.trim() }),
+      });
+      // A cached access token may have been revoked early: fetch a new one once.
+      if (response.status === 401 && cached && attempt === 0) {
+        this.accessToken = undefined;
+        continue;
+      }
+      const body = await response.json().catch(() => undefined);
+      if (response.ok) {
+        const payload = (body as { tokenPayloadExternal?: unknown } | undefined)?.tokenPayloadExternal;
+        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw new AppCheckError('provider_unavailable', 'Play Integrity answered without a token payload');
+        }
+        return payload as IntegrityVerdict;
+      }
+      throw googleError(response, body, 'decodeIntegrityToken');
+    }
+  }
+
+  private async currentAccessToken(): Promise<{ value: string; cached: boolean }> {
+    if (this.options.getAccessToken) {
+      let value: string;
+      try {
+        value = await this.options.getAccessToken();
+      } catch (error) {
+        throw new AppCheckError('provider_unavailable', 'playIntegrity.googleApi.getAccessToken failed', { cause: error });
+      }
+      return { value, cached: false };
+    }
+    if (this.accessToken && this.accessToken.renewAt > this.now()) return { value: this.accessToken.value, cached: true };
+    // Concurrent requests share one token exchange.
+    this.pendingToken ??= this.exchangeServiceAccountToken().finally(() => {
+      this.pendingToken = undefined;
+    });
+    return { value: await this.pendingToken, cached: false };
+  }
+
+  /** OAuth 2.0 JWT bearer grant (RFC 7523) with the service account's key. */
+  private async exchangeServiceAccountToken(): Promise<string> {
+    const account = this.serviceAccount!;
+    if (!this.signingKey) {
+      try {
+        this.signingKey = await crypto.subtle.importKey(
+          'pkcs8',
+          src(pemToDer(account.private_key)),
+          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        );
+      } catch (error) {
+        throw new AppCheckError('misconfigured', 'playIntegrity.googleApi.serviceAccount.private_key is not an RSA PKCS #8 key', {
+          cause: error,
+        });
+      }
+    }
+    const tokenUri = account.token_uri ?? DEFAULT_TOKEN_URI;
+    const issuedAt = Math.floor(this.now() / 1000);
+    const header = base64UrlEncode(utf8(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+    const claims = base64UrlEncode(
+      utf8(
+        JSON.stringify({
+          iss: account.client_email,
+          scope: PLAY_INTEGRITY_SCOPE,
+          aud: tokenUri,
+          iat: issuedAt,
+          exp: issuedAt + 3600,
+        }),
+      ),
+    );
+    const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', this.signingKey, src(utf8(`${header}.${claims}`)));
+    const response = await this.call(tokenUri, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${header}.${claims}.${base64UrlEncode(new Uint8Array(signature))}`,
+      }).toString(),
+    });
+    const body = (await response.json().catch(() => undefined)) as { access_token?: unknown; expires_in?: unknown } | undefined;
+    if (!response.ok) throw googleError(response, body, 'service account token exchange');
+    if (typeof body?.access_token !== 'string') {
+      throw new AppCheckError('provider_unavailable', 'Google answered the token exchange without an access token');
+    }
+    const lifetimeMs = (typeof body.expires_in === 'number' ? body.expires_in : 3600) * 1000;
+    this.accessToken = { value: body.access_token, renewAt: this.now() + Math.max(0, lifetimeMs - ACCESS_TOKEN_MARGIN_MS) };
+    return body.access_token;
+  }
+
+  private async call(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    } catch (error) {
+      throw new AppCheckError('provider_unavailable', `could not reach ${new URL(url).host}`, { cause: error });
+    }
+  }
+}
+
+function parseServiceAccount(value: string | ServiceAccountKey | undefined): ServiceAccountKey {
+  let account: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      account = JSON.parse(value);
+    } catch {
+      account = undefined;
+    }
+  }
+  const candidate = account as Partial<ServiceAccountKey> | undefined;
+  if (!candidate || typeof candidate.client_email !== 'string' || typeof candidate.private_key !== 'string') {
+    throw new AppCheckError(
+      'misconfigured',
+      'playIntegrity.googleApi needs serviceAccount (the key file JSON, with client_email and private_key) or getAccessToken',
+    );
+  }
+  return { client_email: candidate.client_email, private_key: candidate.private_key, token_uri: candidate.token_uri };
+}
+
+/** Maps a failed Google API response to the error this library reports for it. */
+function googleError(response: Response, body: unknown, operation: string): AppCheckError {
+  const detail = (body as { error?: { message?: unknown; status?: unknown } } | undefined)?.error;
+  const message = `${operation} failed with HTTP ${response.status}${typeof detail?.message === 'string' ? `: ${detail.message}` : ''}`;
+  if (response.status === 429 || response.status >= 500) {
+    const retryAfter = Number(response.headers.get('retry-after'));
+    return new AppCheckError('provider_unavailable', message, {
+      retryAfterSeconds: Number.isInteger(retryAfter) && retryAfter > 0 ? retryAfter : response.status === 429 ? 60 : undefined,
+    });
+  }
+  // The token itself is bad: forged, truncated, or for another app.
+  if (response.status === 400 && operation === 'decodeIntegrityToken') return new AppCheckError('attestation_rejected', message);
+  // Credentials, API not enabled, project not linked in Play Console, unknown package.
+  return new AppCheckError('misconfigured', message);
+}
+
+/**
+ * Why a Play Integrity verdict does not meet the policy, or `undefined` when it does.
+ * On success, `verdict.requestDetails.requestPackageName` is the accepted package.
+ */
+export function evaluateIntegrityVerdict(verdict: IntegrityVerdict, policy: IntegrityVerdictPolicy): string | undefined {
+  const request = verdict.requestDetails;
+  if (!request || typeof request !== 'object') return 'verdict has no requestDetails';
+  const packageName = request.requestPackageName;
+  if (typeof packageName !== 'string' || !policy.packageNames.includes(packageName)) {
+    return `verdict is for package ${String(packageName)}, which is not configured`;
+  }
+
+  // The nonce or request hash binds the verdict to this challenge and this device key.
+  const expected = base64Decode(policy.requestHash);
+  const bound = [request.nonce, request.requestHash].some((value) => {
+    if (typeof value !== 'string') return false;
+    try {
+      return equalBytes(base64Decode(value), expected);
+    } catch {
+      return false;
+    }
+  });
+  if (!bound) return 'verdict was requested for another challenge or device key';
+
+  const timestamp = Number(request.timestampMillis);
+  if (!Number.isFinite(timestamp)) return 'verdict has no timestamp';
+  if (timestamp > policy.nowMs + policy.clockSkewMs) return 'verdict timestamp is in the future';
+  if (policy.nowMs - timestamp > policy.maxAgeMs + policy.clockSkewMs) return 'verdict is too old';
+
+  if (verdict.testingDetails?.isTestingResponse === true && !policy.allowTestResponses) {
+    return 'verdict is a Play Console test response';
+  }
+
+  const app = verdict.appIntegrity;
+  const recognition = app?.appRecognitionVerdict ?? 'UNEVALUATED';
+  if (!policy.appRecognition.includes(recognition)) return `app recognition verdict ${recognition} is not accepted`;
+  if (recognition !== 'UNEVALUATED') {
+    if (app?.packageName !== packageName) return 'appIntegrity names another package';
+    const digests = (Array.isArray(app.certificateSha256Digest) ? app.certificateSha256Digest : []).flatMap((digest) => {
+      try {
+        return [base64Decode(String(digest))];
+      } catch {
+        return [];
+      }
+    });
+    if (!digests.some((digest) => policy.certificateDigests.some((accepted) => equalBytes(digest, accepted)))) {
+      return 'app signing certificate is not accepted';
+    }
+  }
+
+  const labels = deviceLabels(verdict);
+  if (!policy.deviceIntegrity.some((label) => labels.includes(label))) {
+    return `device integrity ${labels.length ? labels.join(', ') : 'has no labels'}, which is not accepted`;
+  }
+
+  const licensing = verdict.accountDetails?.appLicensingVerdict ?? 'UNEVALUATED';
+  if (policy.requireLicensed && licensing !== 'LICENSED') return `app licensing verdict ${licensing} is not accepted`;
+
+  if (policy.playProtect) {
+    const protect = verdict.environmentDetails?.playProtectVerdict;
+    if (protect === undefined) return 'verdict has no Play Protect verdict (turn it on in Play Console)';
+    if (!policy.playProtect.includes(protect)) return `Play Protect verdict ${protect} is not accepted`;
+  }
+  return undefined;
+}
+
+/** The device recognition labels of a verdict; never anything but known labels. */
+export function deviceLabels(verdict: IntegrityVerdict): DeviceRecognitionLabel[] {
+  const labels = verdict.deviceIntegrity?.deviceRecognitionVerdict;
+  return Array.isArray(labels) ? labels.filter((label) => DEVICE_RECOGNITION_LABELS.includes(label)) : [];
+}

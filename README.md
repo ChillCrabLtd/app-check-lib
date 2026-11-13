@@ -1,0 +1,87 @@
+# @chillcrab/app-check
+
+A Node.js (TypeScript) library that verifies requests come from your genuine app on a real device:
+
+- **iOS:** App Attest.
+- **Android:** Play Integrity, or hardware key attestation instead for apps that also run without Google Play.
+
+The device attests once, the server issues a short-lived token, and every API request carries that token plus a signature from the device key. Verifying a token needs no storage and no network calls. No runtime dependencies; requires Node.js ≥ 26.14.0.
+
+## Install
+
+```bash
+npm install @chillcrab/app-check
+```
+
+```ts
+import { MemoryStore, createAppCheck } from '@chillcrab/app-check'; // or require(...)
+```
+
+## Usage
+
+| | Example code |
+| --- | --- |
+| Backend (`node:http`) | [examples/backend](examples/backend): `app.ts` (HTTP layer), `server.ts` (configuration), [.env.example](examples/backend/.env.example) |
+| iOS (15+) | [examples/ios/AppCheckClient.swift](examples/ios/AppCheckClient.swift); enable the **App Attest** capability |
+| Android (minSdk 24) | [examples/android/AppCheckClient.kt](examples/android/AppCheckClient.kt) and [PlayIntegrity.kt](examples/android/PlayIntegrity.kt); add `com.google.android.play:integrity` |
+
+```bash
+cp examples/backend/.env.example examples/backend/.env
+npm run example:backend
+```
+
+The backend has two parts and works with any framework:
+
+- `POST /app-check/<route>` → `appCheck.handle(route, body)`
+- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, method, path, body })`; on failure → `appCheck.errorResult(error)`
+
+With standard `Request`/`Response`: `appCheck.fetch(request, { basePath })` and `appCheck.verifyRequest(request)`.
+
+## Configuration
+
+Every option and its default is documented in [src/config.ts](src/config.ts). An invalid configuration throws a `misconfigured` error from `createAppCheck`.
+
+```ts
+const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store: new MemoryStore(),
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: ['AB:CD:…'], // app signing key, from Play Console
+    playIntegrity: { responseKeys: { decryptionKey: '…', verificationKey: '…' } },
+    // For hardware key attestation, replace the line above with: keyAttestation: {}
+  },
+});
+```
+
+- `store`: `MemoryStore` for a single process; with several instances, implement `AppCheckStore` (`get`/`put`/`delete`) on Redis, SQL, etc.
+- `android.playIntegrity` needs exactly one way to decode tokens:
+  - `responseKeys`: decoded locally, classic requests (the Android client's default). Get the keys from Play Console → App integrity → Response encryption.
+  - `googleApi`: decoded by Google, classic and standard requests. Needs a service account in the linked Cloud project.
+- `android.keyAttestation`: hardware key attestation, verified offline against Google's attestation roots, without quota or Google Play. The client uses `Attestation.KeyAttestation`.
+- Android takes exactly one of the two, so a device cannot pick the easier one. Switching sends registered devices back to attest through the new flow.
+
+## Testing before release
+
+| Scenario | Dev server configuration |
+| --- | --- |
+| iOS build from Xcode | `ios.allowDevelopment: true` |
+| Android debug build | add the debug keystore SHA-256 to `certificateSha256Digests` and `playIntegrity.appRecognition: ['PLAY_RECOGNIZED', 'UNRECOGNIZED_VERSION']` |
+| Simulator, emulator, CI | `debugTokens` |
+
+TestFlight and Play internal testing work with the production configuration; on Android, use the SHA-256 of the **app signing key** from Play Console.
+
+## Production checklist
+
+- [ ] `APP_CHECK_SECRET` is random and differs between dev and production.
+- [ ] No `allowDevelopment`, `debugTokens`, debug digests, `UNRECOGNIZED_VERSION` or `allowTestResponses`.
+- [ ] With several instances, a shared store instead of `MemoryStore`.
+- [ ] Rate limits per IP on `/app-check/*` and per `caller.deviceId` on the API.
+- [ ] Idempotency keys on non-idempotent operations (a signed request can be replayed within `proofMaxAgeSeconds`).
+- [ ] `onEvent` logs rejections; `exposeErrorDetails` is off.
+- [ ] Daily Play Integrity attestations stay within the app's quota.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,10 @@
+{
+  // Library sources only. `isolatedDeclarations` keeps every export explicitly typed,
+  // so .d.ts files can be emitted without a type-checker in the loop.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "isolatedDeclarations": true
+  },
+  "include": ["src"]
+}

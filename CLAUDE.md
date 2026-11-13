@@ -1,0 +1,28 @@
+# Contributing notes
+
+## Before finishing
+
+```bash
+npm run typecheck && npm test && npm run build && node scripts/smoke.mjs
+```
+
+## Rules
+
+- Node 26.14.0 only, latest TypeScript. Never downgrade; fix the tooling.
+- No runtime dependencies in `src`. Use Node's built-in `crypto.subtle` and `fetch`.
+- Exports in `src` need explicit types (`isolatedDeclarations`).
+- Android accepts exactly one flow: `playIntegrity` or `keyAttestation`.
+- Bad config throws `misconfigured` from `createAppCheck`. Bad client input returns a 4xx `AppCheckError`, never a 500.
+- English only. Keep README.md short; option docs go in `src/config.ts`.
+- New example file types must be added to `files` in `package.json`.
+
+## Keep in sync
+
+- Routes and request fields: `src/app-check.ts` (`handle`, `ROUTES`), `src/config.ts` (`AppCheckRoute`), the Kotlin and Swift clients in `examples/`. The clients are not compiled in CI.
+- Do not change `app-check-proof:v1`, `app-check:play-integrity:v1`, `app-check:challenge:v1:` or the token issuer `'app-check'`: clients and issued tokens depend on them.
+- Stored key records (`IosKeyRecord`, `AndroidKeyRecord`): old records must keep working or get `reattestation_required`.
+- Package name `@chillcrab/app-check` also appears in `tsconfig.json`, `vitest.config.ts`, `examples/backend` and `ci.yml`.
+
+## Tests
+
+- Fakes: `test/helpers.ts`. Real Apple/Google data: `test/fixtures` (never edit; sources in `SOURCES.md`).

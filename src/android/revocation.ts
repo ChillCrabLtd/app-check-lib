@@ -1,0 +1,152 @@
+import { AppCheckError } from '../errors';
+import type { AppCheckStore } from '../store';
+
+const STATUS_URL = 'https://android.googleapis.com/attestation/status';
+const STORE_KEY = 'android-attestation-status';
+const MIN_FRESH_SECONDS = 3600;
+const MAX_FRESH_SECONDS = 86_400;
+/** After a failed refresh, keep using the stale copy this long before trying again. */
+const RETRY_AFTER_SECONDS = 300;
+/** How long the stored copy stays available as a fallback for failed refreshes. */
+const STORE_TTL_SECONDS = 14 * 86_400;
+/** Spread over which instances refresh after the shared copy expires. */
+const REFRESH_JITTER_MS = 10 * 60 * 1000;
+/** A hung download must not hold an attestation request open. */
+const FETCH_TIMEOUT_MS = 10_000;
+
+interface Snapshot {
+  serials: string[];
+  /** Unix ms until which the list needs no refresh. */
+  freshUntil: number;
+  /** Unix ms when the list was downloaded. Missing in copies stored by older versions. */
+  fetchedAt?: number;
+}
+
+/** The status list as last seen, and how old it is. */
+export interface RevocationSnapshot {
+  serials: ReadonlySet<string>;
+  /** Unix ms when the list was downloaded, if known. */
+  fetchedAt?: number;
+  /** True when the list is past its freshness and could not be refreshed. */
+  stale: boolean;
+}
+
+export interface RevocationListOptions {
+  /** Override for tests or custom egress. Defaults to the global `fetch`. */
+  fetch?: typeof fetch;
+  url?: string;
+}
+
+/**
+ * Google's attestation certificate status list: a static, publicly cacheable JSON
+ * file. It is fetched about once a day and shared between instances through the
+ * store; if a refresh fails, the previous copy keeps being used.
+ */
+export class RevocationList {
+  private current?: { serials: Set<string>; freshUntil: number; fetchedAt?: number; stale: boolean };
+  /**
+   * When this instance started its current download, if one is under way: concurrent
+   * requests keep using the copy they have instead of starting more. A timestamp that
+   * lapses, so a download that never settles cannot block refreshes.
+   */
+  private downloadStartedAt?: number;
+  /** When a download last failed while no copy was available, to back off from retrying. */
+  private failedWithoutCopyAt?: number;
+
+  constructor(private readonly options: RevocationListOptions = {}) {}
+
+  /** The revoked serials; throws `provider_unavailable` when no copy can be obtained. */
+  async load(store: AppCheckStore | undefined, nowMs: number): Promise<ReadonlySet<string>> {
+    return (await this.snapshot(store, nowMs)).serials;
+  }
+
+  /**
+   * Like `load`, and says whether the copy is stale. An instance downloads at most once
+   * at a time, and instances pick up each other's copies from the store; each waits a
+   * random few minutes past the shared expiry, so usually one of them refreshes for all.
+   */
+  async snapshot(store: AppCheckStore | undefined, nowMs: number): Promise<RevocationSnapshot> {
+    if (this.current && this.current.freshUntil > nowMs) return this.view(nowMs);
+
+    if (store) {
+      const shared = parseSnapshot(await store.get(STORE_KEY).catch(() => null));
+      if (shared && (!this.current || shared.freshUntil > this.current.freshUntil)) {
+        this.current = {
+          serials: new Set(shared.serials),
+          freshUntil: shared.freshUntil + Math.floor(Math.random() * REFRESH_JITTER_MS),
+          fetchedAt: shared.fetchedAt,
+          stale: false,
+        };
+        if (this.current.freshUntil > nowMs) return this.view(nowMs);
+      }
+    }
+
+    const downloading = this.downloadStartedAt !== undefined && nowMs - this.downloadStartedAt < FETCH_TIMEOUT_MS + 5_000;
+    if (this.current && downloading) return this.view(nowMs);
+    if (!this.current && this.failedWithoutCopyAt !== undefined && nowMs - this.failedWithoutCopyAt < RETRY_AFTER_SECONDS * 1000) {
+      throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched recently');
+    }
+
+    this.downloadStartedAt = nowMs;
+    try {
+      const snapshot = await this.download(nowMs);
+      this.current = { serials: new Set(snapshot.serials), freshUntil: snapshot.freshUntil, fetchedAt: snapshot.fetchedAt, stale: false };
+      this.failedWithoutCopyAt = undefined;
+      if (store) {
+        await store.put(STORE_KEY, JSON.stringify(snapshot), { ttlSeconds: STORE_TTL_SECONDS }).catch(() => undefined);
+      }
+    } catch (error) {
+      // Without any copy there is nothing to check revocation against: fail closed.
+      if (!this.current) {
+        this.failedWithoutCopyAt = nowMs;
+        throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched', { cause: error });
+      }
+      this.current.freshUntil = nowMs + RETRY_AFTER_SECONDS * 1000;
+      this.current.stale = true;
+    } finally {
+      this.downloadStartedAt = undefined;
+    }
+    return this.view(nowMs);
+  }
+
+  private view(nowMs: number): RevocationSnapshot {
+    const current = this.current!;
+    return { serials: current.serials, fetchedAt: current.fetchedAt, stale: current.stale || current.freshUntil <= nowMs };
+  }
+
+  private async download(nowMs: number): Promise<Snapshot> {
+    const response = await (this.options.fetch ?? fetch)(this.options.url ?? STATUS_URL, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`status list returned ${response.status}`);
+    const body = (await response.json()) as { entries?: Record<string, { status?: string }> };
+    if (!body.entries || typeof body.entries !== 'object') throw new Error('status list is malformed');
+    // Every listed certificate is REVOKED or SUSPENDED; neither may be trusted.
+    const serials = Object.keys(body.entries).map(normalizeSerial);
+    const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get('cache-control') ?? '')?.[1] ?? MAX_FRESH_SECONDS);
+    // A cached copy may already be hours old when it arrives.
+    const age = Number(response.headers.get('age') ?? 0) || 0;
+    const freshSeconds = Math.min(MAX_FRESH_SECONDS, Math.max(MIN_FRESH_SECONDS, maxAge - age));
+    return { serials, freshUntil: nowMs + freshSeconds * 1000, fetchedAt: nowMs };
+  }
+}
+
+/** The form serial numbers are compared in: lowercase, no leading zeros. */
+export function normalizeSerial(serial: string): string {
+  return serial.trim().toLowerCase().replace(/^0+(?=.)/, '');
+}
+
+function parseSnapshot(value: string | null): Snapshot | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = JSON.parse(value) as Partial<Snapshot>;
+    if (Array.isArray(parsed.serials) && typeof parsed.freshUntil === 'number') {
+      // Copies stored by older versions lack fetchedAt: assume a full freshness period before expiry.
+      const fetchedAt = typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : parsed.freshUntil - MAX_FRESH_SECONDS * 1000;
+      return { serials: parsed.serials.filter((serial) => typeof serial === 'string'), freshUntil: parsed.freshUntil, fetchedAt };
+    }
+  } catch {
+    // fall through
+  }
+  return undefined;
+}

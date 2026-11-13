@@ -1,0 +1,508 @@
+import { createHash, generateKeyPairSync, verify as nodeVerify } from 'node:crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  MemoryStore,
+  createAppCheck,
+  playIntegrityRequestHash,
+  type AppCheck,
+  type AppCheckConfig,
+  type AndroidConfig,
+  type AppCheckEvent,
+  type IntegrityVerdict,
+  type PlayIntegrityConfig,
+} from '../src/index';
+import { base64Decode, base64UrlEncode, utf8 } from '../src/util/bytes';
+import {
+  createDeviceKey,
+  createFakeKeystore,
+  createFakePlayIntegrity,
+  makeProof,
+  type FakeDeviceKey,
+  type FakeKeystore,
+  type FakePlayIntegrity,
+} from './helpers';
+
+const SECRET = 'test-secret-test-secret-test-secret-0123';
+const PACKAGE = 'com.example.app';
+const DIGEST = new Uint8Array(32).fill(7);
+
+let play: FakePlayIntegrity;
+let keystore: FakeKeystore;
+let clock = Date.now();
+let events: AppCheckEvent[] = [];
+
+beforeAll(async () => {
+  play = await createFakePlayIntegrity();
+  keystore = await createFakeKeystore();
+});
+
+/** `integrity: null` leaves Play Integrity off. */
+function build(
+  integrity: Partial<PlayIntegrityConfig> | null = {},
+  overrides: Omit<Partial<AppCheckConfig>, 'android'> & { android?: Partial<AndroidConfig> } = {},
+): AppCheck {
+  const { android, ...rest } = overrides;
+  return createAppCheck({
+    secret: SECRET,
+    store: new MemoryStore(() => clock),
+    exposeErrorDetails: true,
+    now: () => clock,
+    onEvent: (event) => void events.push(event),
+    ...rest,
+    android: {
+      packageName: PACKAGE,
+      certificateSha256Digests: ['07'.repeat(32)],
+      // `null`: the server takes hardware key attestation instead.
+      playIntegrity: integrity === null ? undefined : { responseKeys: play.responseKeys, ...integrity },
+      keyAttestation: integrity === null ? { rootCertificates: [keystore.rootPem], revocationList: false } : undefined,
+      ...android,
+    },
+  });
+}
+
+/** A verdict as Google issues it for a genuine app on a certified device. */
+function verdict(requestHash: string, overrides: Partial<IntegrityVerdict> = {}): IntegrityVerdict {
+  return {
+    requestDetails: { requestPackageName: PACKAGE, nonce: requestHash, timestampMillis: String(clock - 1000) },
+    appIntegrity: {
+      appRecognitionVerdict: 'PLAY_RECOGNIZED',
+      packageName: PACKAGE,
+      certificateSha256Digest: [base64UrlEncode(DIGEST)],
+      versionCode: '42',
+    },
+    deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_BASIC_INTEGRITY', 'MEETS_DEVICE_INTEGRITY'] },
+    accountDetails: { appLicensingVerdict: 'LICENSED' },
+    ...overrides,
+  };
+}
+
+/** What the reference Android client does: new key, verdict bound to challenge and key, signature over the challenge. */
+async function attest(
+  service: AppCheck,
+  options: {
+    key?: FakeDeviceKey;
+    edit?: (hash: string, challenge: string) => IntegrityVerdict | Promise<IntegrityVerdict>;
+    token?: (payload: IntegrityVerdict) => Promise<string>;
+    packageName?: string;
+  } = {},
+) {
+  const key = options.key ?? (await createDeviceKey());
+  const { challenge } = await service.createChallenge();
+  const hash = await playIntegrityRequestHash(challenge, key.spki);
+  const payload = options.edit ? await options.edit(hash, challenge) : verdict(hash);
+  const integrityToken = await (options.token ?? play.token)(payload);
+  const input = { challenge, integrityToken, publicKey: key.publicKey, signature: await key.sign(challenge), packageName: options.packageName };
+  return { key, challenge, input, result: service.attestAndroidPlayIntegrity(input) };
+}
+
+async function refresh(service: AppCheck, key: FakeDeviceKey, keyId: string) {
+  const { challenge } = await service.createChallenge();
+  return service.assertAndroid({ keyId, challenge, signature: await key.sign(challenge) });
+}
+
+describe('Play Integrity request hash', () => {
+  it('is SHA-256 over the context line, the challenge and the SubjectPublicKeyInfo, base64url', async () => {
+    const key = await createDeviceKey();
+    const expected = createHash('sha256')
+      .update('app-check:play-integrity:v1\nCHALLENGE\n')
+      .update(key.spki)
+      .digest('base64url');
+    expect(await playIntegrityRequestHash('CHALLENGE', key.spki)).toBe(expected);
+    expect(expected).toHaveLength(43); // within the 16 to 500 characters Play accepts as a nonce
+  });
+});
+
+describe('Play Integrity, decoded locally', () => {
+  it('registers the device key, binds the token to it and refreshes with signatures', async () => {
+    events = [];
+    const service = build();
+    const { key, result } = await attest(service);
+    const exchange = await result;
+    expect(exchange.keyId).toBe(base64UrlEncode(createHash('sha256').update(key.spki).digest()));
+
+    const token = await service.verifyToken(exchange.token);
+    expect(token).toMatchObject({ platform: 'android', appId: PACKAGE, deviceId: `android:${exchange.keyId}`, debug: false });
+    const request = { method: 'POST', path: '/api/orders', body: '{"item":1}' };
+    await service.verifyProof(token, { proof: await makeProof(key.sign, request), ...request, body: utf8(request.body) });
+    // Another key cannot sign for this token.
+    const other = await createDeviceKey();
+    await expect(
+      service.verifyProof(token, { proof: await makeProof(other.sign, request), ...request, body: utf8(request.body) }),
+    ).rejects.toMatchObject({ code: 'proof_invalid' });
+
+    const refreshed = await refresh(service, key, exchange.keyId!);
+    expect((await service.verifyToken(refreshed.token)).deviceId).toBe(`android:${exchange.keyId}`);
+    expect(events.map((event) => [event.route, event.ok])).toEqual([
+      ['android/play-integrity', true],
+      ['android/assert', true],
+    ]);
+  });
+
+  it('works through the HTTP routes', async () => {
+    const service = build();
+    const { input } = await attest(service);
+    const response = await service.handle('android/play-integrity', input);
+    expect(response).toMatchObject({ status: 200, body: { token: expect.any(String), keyId: expect.any(String) } });
+    const missing = await service.handle('android/play-integrity', { ...input, integrityToken: undefined });
+    expect(missing).toMatchObject({ status: 400, body: { error: { code: 'invalid_request' } } });
+  });
+
+  it('accepts standard requests, whose verdict carries a requestHash', async () => {
+    const service = build();
+    const { result } = await attest(service, {
+      edit: (hash) => verdict(hash, { requestDetails: { requestPackageName: PACKAGE, requestHash: hash, timestampMillis: clock } }),
+    });
+    await expect(result).resolves.toMatchObject({ keyId: expect.any(String) });
+  });
+
+  it('rejects verdicts bound to another key or challenge, or not signed by the caller', async () => {
+    const service = build();
+    const other = await createDeviceKey();
+    const cases: Array<[string, Parameters<typeof attest>[1]]> = [
+      ['another key', { edit: async (_hash, challenge) => verdict(await playIntegrityRequestHash(challenge, other.spki)) }],
+      ['another challenge', { key: other, edit: async () => verdict(await playIntegrityRequestHash((await service.createChallenge()).challenge, other.spki)) }],
+      ['no binding', { edit: (hash) => verdict(hash, { requestDetails: { requestPackageName: PACKAGE, timestampMillis: clock } }) }],
+    ];
+    for (const [name, options] of cases) {
+      const { result } = await attest(service, options);
+      await expect(result, name).rejects.toMatchObject({ code: 'attestation_rejected' });
+    }
+
+    // The verdict names the key, but the caller cannot sign with it.
+    const { input } = await attest(service);
+    const stranger = await createDeviceKey();
+    await expect(
+      service.attestAndroidPlayIntegrity({ ...input, signature: await stranger.sign(input.challenge) }),
+    ).rejects.toMatchObject({ code: 'attestation_rejected', message: 'signature does not match publicKey' });
+    // And it cannot be moved to another key.
+    await expect(
+      service.attestAndroidPlayIntegrity({ ...input, publicKey: stranger.publicKey, signature: await stranger.sign(input.challenge) }),
+    ).rejects.toMatchObject({ code: 'attestation_rejected', message: expect.stringContaining('another challenge or device key') });
+    await expect(service.attestAndroidPlayIntegrity({ ...input, publicKey: 'AAAA' })).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+  });
+
+  it('applies the verdict policy', async () => {
+    const service = build();
+    const reject: Array<[string, (hash: string) => IntegrityVerdict]> = [
+      ['basic integrity only', (hash) => verdict(hash, { deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_BASIC_INTEGRITY'] } })],
+      ['no device labels', (hash) => verdict(hash, { deviceIntegrity: {} })],
+      [
+        'unrecognized version',
+        (hash) => verdict(hash, { appIntegrity: { ...verdict(hash).appIntegrity, appRecognitionVerdict: 'UNRECOGNIZED_VERSION' } }),
+      ],
+      ['unevaluated app', (hash) => verdict(hash, { appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' } })],
+      [
+        'repackaged',
+        (hash) => verdict(hash, { appIntegrity: { ...verdict(hash).appIntegrity, certificateSha256Digest: [base64UrlEncode(new Uint8Array(32))] } }),
+      ],
+      ['other package', (hash) => verdict(hash, { requestDetails: { ...verdict(hash).requestDetails, requestPackageName: 'com.evil' } })],
+      [
+        'appIntegrity of another package',
+        (hash) => verdict(hash, { appIntegrity: { ...verdict(hash).appIntegrity, packageName: 'com.evil' } }),
+      ],
+      ['stale', (hash) => verdict(hash, { requestDetails: { ...verdict(hash).requestDetails, timestampMillis: String(clock - 400_000) } })],
+      ['future', (hash) => verdict(hash, { requestDetails: { ...verdict(hash).requestDetails, timestampMillis: String(clock + 120_000) } })],
+      ['test response', (hash) => verdict(hash, { testingDetails: { isTestingResponse: true } })],
+    ];
+    for (const [name, edit] of reject) {
+      const { result } = await attest(service, { edit });
+      await expect(result, name).rejects.toMatchObject({ code: 'attestation_rejected' });
+    }
+
+    const lenient = build({
+      appRecognition: ['PLAY_RECOGNIZED', 'UNRECOGNIZED_VERSION'],
+      deviceIntegrity: ['MEETS_BASIC_INTEGRITY'],
+      allowTestResponses: true,
+    });
+    for (const [name, edit] of [reject[0], reject[2], reject[9]]) {
+      const { result } = await attest(lenient, { edit });
+      await expect(result, name).resolves.toBeDefined();
+    }
+
+    const strict = build({ deviceIntegrity: ['MEETS_STRONG_INTEGRITY'], requireLicensed: true, playProtect: ['NO_ISSUES'] });
+    const strong = (hash: string, extra: Partial<IntegrityVerdict> = {}) =>
+      verdict(hash, {
+        deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_BASIC_INTEGRITY', 'MEETS_DEVICE_INTEGRITY', 'MEETS_STRONG_INTEGRITY'] },
+        environmentDetails: { playProtectVerdict: 'NO_ISSUES' },
+        ...extra,
+      });
+    await expect((await attest(strict, { edit: (hash) => strong(hash) })).result).resolves.toBeDefined();
+    await expect((await attest(strict)).result).rejects.toMatchObject({ code: 'attestation_rejected' });
+    await expect(
+      (await attest(strict, { edit: (hash) => strong(hash, { accountDetails: { appLicensingVerdict: 'UNLICENSED' } }) })).result,
+    ).rejects.toMatchObject({ message: 'app licensing verdict UNLICENSED is not accepted' });
+    await expect(
+      (await attest(strict, { edit: (hash) => strong(hash, { environmentDetails: { playProtectVerdict: 'HIGH_RISK' } }) })).result,
+    ).rejects.toMatchObject({ message: 'Play Protect verdict HIGH_RISK is not accepted' });
+    await expect((await attest(strict, { edit: (hash) => strong(hash, { environmentDetails: {} }) })).result).rejects.toMatchObject({
+      message: expect.stringContaining('no Play Protect verdict'),
+    });
+  });
+
+  it('runs checkVerdict, where false and throwing both reject', async () => {
+    const seen: string[] = [];
+    const service = build({
+      checkVerdict: (payload, context) => {
+        seen.push(context.packageName);
+        if (payload.appIntegrity?.versionCode === '1') throw new Error('version too old');
+        return payload.appIntegrity?.versionCode !== '2';
+      },
+    });
+    const version = (code: string) => (hash: string) => verdict(hash, { appIntegrity: { ...verdict(hash).appIntegrity, versionCode: code } });
+    await expect((await attest(service, { edit: version('1') })).result).rejects.toMatchObject({
+      code: 'attestation_rejected',
+      message: 'verdict rejected by checkVerdict: version too old',
+    });
+    await expect((await attest(service, { edit: version('2') })).result).rejects.toMatchObject({ code: 'attestation_rejected' });
+    await expect((await attest(service, { edit: version('3') })).result).resolves.toBeDefined();
+    expect(seen).toEqual([PACKAGE, PACKAGE, PACKAGE]);
+  });
+
+  it('rejects tokens that do not decrypt or verify with the configured keys', async () => {
+    const service = build();
+    const foreign = await createFakePlayIntegrity();
+    await expect((await attest(service, { token: foreign.token })).result).rejects.toMatchObject({
+      code: 'attestation_rejected',
+      message: expect.stringContaining('could not be decrypted'),
+    });
+
+    const { input } = await attest(service);
+    const parts = input.integrityToken.split('.');
+    const flipped = [...base64Decode(parts[3])];
+    flipped[0] ^= 1;
+    for (const integrityToken of [
+      [parts[0], parts[1], parts[2], base64UrlEncode(Uint8Array.from(flipped)), parts[4]].join('.'),
+      parts.slice(0, 4).join('.'),
+      'not a token',
+    ]) {
+      await expect(service.attestAndroidPlayIntegrity({ ...input, integrityToken })).rejects.toMatchObject({
+        code: 'attestation_rejected',
+      });
+    }
+
+    // Corrupted tokens: never accepted, never an internal error.
+    let seed = 7;
+    const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+    for (let round = 0; round < 300; round++) {
+      const chars = [...input.integrityToken];
+      const at = Math.floor(random() * chars.length);
+      chars[at] = 'ABCxyz019-_.'[Math.floor(random() * 12)];
+      const outcome = await service.attestAndroidPlayIntegrity({ ...input, integrityToken: chars.join('') }).catch((error) => error);
+      if (chars.join('') === input.integrityToken) continue;
+      expect(['attestation_rejected', 'invalid_challenge']).toContain(outcome.code);
+    }
+
+    // Right encryption, signed by someone other than Google.
+    const signedElsewhere = await createFakePlayIntegrity();
+    const mixed = build({
+      responseKeys: { decryptionKey: play.responseKeys.decryptionKey, verificationKey: signedElsewhere.responseKeys.verificationKey },
+    });
+    await expect((await attest(mixed)).result).rejects.toMatchObject({ message: expect.stringContaining('signature does not verify') });
+  });
+});
+
+describe('Play Integrity, decoded by Google', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const serviceAccount = {
+    client_email: 'integrity@example.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  };
+
+  /** Stands in for oauth2.googleapis.com and playintegrity.googleapis.com. */
+  function fakeGoogle(answer?: (url: URL) => Response | undefined) {
+    const calls: string[] = [];
+    const verdicts = new Map<string, IntegrityVerdict>();
+    let issued = 0;
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push(`${url.host}${url.pathname}`);
+      const custom = answer?.(url);
+      if (custom) return custom;
+      if (url.host === 'oauth2.googleapis.com') {
+        const form = new URLSearchParams(String(init?.body));
+        const [header, claims, signature] = form.get('assertion')!.split('.');
+        const valid = nodeVerify('sha256', utf8(`${header}.${claims}`), publicKey, base64Decode(signature));
+        const decoded = JSON.parse(Buffer.from(claims, 'base64url').toString());
+        if (!valid || decoded.iss !== serviceAccount.client_email || !decoded.scope.includes('playintegrity')) {
+          return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        }
+        return Response.json({ access_token: `access-${++issued}`, expires_in: 3599, token_type: 'Bearer' });
+      }
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (!authorization?.startsWith('Bearer access-')) return Response.json({ error: { message: 'unauthenticated' } }, { status: 401 });
+      if (url.pathname !== `/v1/${PACKAGE}:decodeIntegrityToken`) return Response.json({ error: { message: 'package' } }, { status: 403 });
+      const payload = verdicts.get(JSON.parse(String(init?.body)).integrityToken);
+      if (!payload) return Response.json({ error: { message: 'Integrity token cannot be decoded.' } }, { status: 400 });
+      return Response.json({ tokenPayloadExternal: payload });
+    }) as typeof globalThis.fetch;
+    // Standard-request tokens are opaque to the server: Google maps them to verdicts.
+    const token = async (payload: IntegrityVerdict) => {
+      const opaque = `standard-${verdicts.size}`;
+      verdicts.set(opaque, payload);
+      return opaque;
+    };
+    return { fetch, calls, token };
+  }
+
+  const standard = (hash: string) =>
+    verdict(hash, { requestDetails: { requestPackageName: PACKAGE, requestHash: hash, timestampMillis: String(clock) } });
+
+  it('decodes through decodeIntegrityToken with a service account token, reused until it expires', async () => {
+    const google = fakeGoogle();
+    const service = build({ responseKeys: undefined, googleApi: { serviceAccount: JSON.stringify(serviceAccount), fetch: google.fetch } });
+    const first = await attest(service, { edit: standard, token: google.token });
+    const second = await attest(service, { edit: standard, token: google.token });
+    await expect(Promise.all([first.result, second.result])).resolves.toHaveLength(2);
+    expect(google.calls).toEqual([
+      'oauth2.googleapis.com/token',
+      `playintegrity.googleapis.com/v1/${PACKAGE}:decodeIntegrityToken`,
+      `playintegrity.googleapis.com/v1/${PACKAGE}:decodeIntegrityToken`,
+    ]);
+
+    clock += 3600_000;
+    try {
+      await expect((await attest(service, { edit: standard, token: google.token })).result).resolves.toBeDefined();
+    } finally {
+      clock -= 3600_000;
+    }
+    expect(google.calls.filter((call) => call.startsWith('oauth2')).length).toBe(2);
+  });
+
+  it('accepts an access token from the caller instead of a service account', async () => {
+    const google = fakeGoogle();
+    let asked = 0;
+    const service = build({
+      responseKeys: undefined,
+      googleApi: { getAccessToken: async () => `access-from-caller-${++asked}`, fetch: google.fetch },
+    });
+    await expect((await attest(service, { edit: standard, token: google.token })).result).resolves.toBeDefined();
+    expect(asked).toBe(1);
+    expect(google.calls.some((call) => call.startsWith('oauth2'))).toBe(false);
+  });
+
+  it('maps Google failures to client and server errors', async () => {
+    const answers: Array<[Response | Error, string, number?]> = [
+      [Response.json({ error: { message: 'quota' } }, { status: 429, headers: { 'retry-after': '120' } }), 'provider_unavailable', 120],
+      [Response.json({ error: { message: 'backend' } }, { status: 503 }), 'provider_unavailable'],
+      [Response.json({ error: { message: 'Play Integrity API has not been used in project' } }, { status: 403 }), 'misconfigured'],
+      [new Error('ECONNRESET'), 'provider_unavailable'],
+    ];
+    for (const [answer, code, retryAfterSeconds] of answers) {
+      const google = fakeGoogle((url) => {
+        if (url.host !== 'playintegrity.googleapis.com') return undefined;
+        if (answer instanceof Error) throw answer;
+        return answer.clone();
+      });
+      const service = build({ responseKeys: undefined, googleApi: { serviceAccount, fetch: google.fetch } });
+      const failure = await attest(service, { edit: standard, token: google.token }).then(({ result }) => result.catch((error) => error));
+      expect(failure).toMatchObject({ code });
+      if (retryAfterSeconds) expect(service.errorResult(failure).headers['retry-after']).toBe(String(retryAfterSeconds));
+    }
+
+    // A token Google cannot decode is the client's problem, not an outage.
+    const google = fakeGoogle();
+    const service = build({ responseKeys: undefined, googleApi: { serviceAccount, fetch: google.fetch } });
+    const { input } = await attest(service, { edit: standard, token: google.token });
+    await expect(service.attestAndroidPlayIntegrity({ ...input, integrityToken: 'forged' })).rejects.toMatchObject({
+      code: 'attestation_rejected',
+    });
+
+    // A rejected service account key is a configuration problem.
+    const refused = fakeGoogle((url) => (url.host === 'oauth2.googleapis.com' ? Response.json({ error: 'invalid_grant' }, { status: 400 }) : undefined));
+    const badKey = build({ responseKeys: undefined, googleApi: { serviceAccount, fetch: refused.fetch } });
+    await expect((await attest(badKey, { edit: standard, token: refused.token })).result).rejects.toMatchObject({ code: 'misconfigured' });
+  });
+
+  it('needs to know the package when several are configured', async () => {
+    const google = fakeGoogle();
+    const service = build(
+      { responseKeys: undefined, googleApi: { serviceAccount, fetch: google.fetch } },
+      { android: { packageName: [PACKAGE, 'com.example.other'] } },
+    );
+    await expect((await attest(service, { edit: standard, token: google.token })).result).rejects.toMatchObject({
+      code: 'invalid_request',
+      message: expect.stringContaining('packageName is required'),
+    });
+    await expect((await attest(service, { edit: standard, token: google.token, packageName: PACKAGE })).result).resolves.toBeDefined();
+  });
+});
+
+describe('Choosing the Android flow', () => {
+  it('accepts one flow at a time, and sends keys from the other one back to attest', async () => {
+    const store = new MemoryStore(() => clock);
+    // The same store and secret, configured for one flow or the other, as across a redeploy.
+    const integrityServer = build({}, { store });
+    const hardwareServer = build(null, { store });
+
+    const integrity = await attest(integrityServer);
+    const viaIntegrity = await integrity.result;
+    const { challenge } = await hardwareServer.createChallenge();
+    const hardware = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+    const viaHardware = await hardwareServer.attestAndroidKeyAttestation({ challenge, certificateChain: hardware.chain });
+    const hardwareKey = { sign: hardware.sign } as FakeDeviceKey;
+
+    // Each server takes its own flow only, so a device cannot pick the easier one.
+    const next = await integrityServer.createChallenge();
+    await expect(
+      integrityServer.attestAndroidKeyAttestation({ challenge: next.challenge, certificateChain: hardware.chain }),
+    ).rejects.toMatchObject({ code: 'platform_not_configured' });
+    await expect((await attest(hardwareServer)).result).rejects.toMatchObject({ code: 'platform_not_configured' });
+
+    // And refreshes the keys registered through it, while the others must attest again.
+    await expect(refresh(integrityServer, integrity.key, viaIntegrity.keyId!)).resolves.toBeDefined();
+    await expect(refresh(integrityServer, hardwareKey, viaHardware.keyId!)).rejects.toMatchObject({ code: 'reattestation_required' });
+    await expect(refresh(hardwareServer, hardwareKey, viaHardware.keyId!)).resolves.toBeDefined();
+    await expect(refresh(hardwareServer, integrity.key, viaIntegrity.keyId!)).rejects.toMatchObject({ code: 'reattestation_required' });
+
+    // A tightened Play Integrity policy sends its keys back to attest too.
+    for (const tightened of [
+      { deviceIntegrity: ['MEETS_STRONG_INTEGRITY'] },
+      { playProtect: ['NO_ISSUES'] },
+    ] as Array<Partial<PlayIntegrityConfig>>) {
+      await expect(refresh(build(tightened, { store }), integrity.key, viaIntegrity.keyId!)).rejects.toMatchObject({
+        code: 'reattestation_required',
+      });
+    }
+    const otherSigner = build({}, { store, android: { certificateSha256Digests: ['08'.repeat(32)] } });
+    await expect(refresh(otherSigner, integrity.key, viaIntegrity.keyId!)).rejects.toMatchObject({
+      code: 'reattestation_required',
+      message: 'app signing certificate is no longer accepted',
+    });
+    // Licensed at registration, so requiring it changes nothing for this key.
+    await expect(refresh(build({ requireLicensed: true }, { store }), integrity.key, viaIntegrity.keyId!)).resolves.toBeDefined();
+  });
+
+  it('asks Play Integrity keys to attest again after their own, shorter lifetime', async () => {
+    const service = build({ reattestAfterSeconds: 3600 });
+    const integrity = await attest(service);
+    const { keyId } = await integrity.result;
+    clock += 3599_000;
+    try {
+      await expect(refresh(service, integrity.key, keyId!)).resolves.toBeDefined();
+      // The record expires with the key's lifetime; either answer sends the app back to attest.
+      clock += 1000;
+      await expect(refresh(service, integrity.key, keyId!)).rejects.toMatchObject({ code: 'unknown_key' });
+    } finally {
+      clock -= 3600_000;
+    }
+  });
+
+  it('rejects configurations that cannot work', () => {
+    const misconfigured = (integrity: Partial<PlayIntegrityConfig> | null, android: Partial<AndroidConfig> = {}) =>
+      expect(() => build(integrity, { android })).toThrow(expect.objectContaining({ code: 'misconfigured' }));
+    misconfigured({ responseKeys: undefined });
+    misconfigured({ googleApi: { serviceAccount: '{}' } });
+    misconfigured({ googleApi: { getAccessToken: async () => 'x' } }); // and responseKeys: two ways to decode
+    misconfigured({ responseKeys: { decryptionKey: 'AAAA', verificationKey: play.responseKeys.verificationKey } });
+    misconfigured({ appRecognition: ['UNEVALUATED' as never] });
+    misconfigured({ appRecognition: [] });
+    misconfigured({ deviceIntegrity: ['MEETS_EVERYTHING' as never] });
+    misconfigured({ playProtect: ['FINE' as never] });
+    misconfigured({ reattestAfterSeconds: 0 });
+    misconfigured(null, { keyAttestation: undefined }); // no flow
+    misconfigured({}, { keyAttestation: {} }); // both flows
+    expect(() => build(null)).not.toThrow();
+  });
+});

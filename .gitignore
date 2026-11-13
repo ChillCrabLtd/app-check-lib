@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.log
+
+# Secrets
+.env
+.env.*
+!.env.example
+service-account*.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+._*
