@@ -46,7 +46,7 @@ Upstream replaced the `frankel` capture with a newer one in commit
 
 | Certificate | In | Source |
 | --- | --- | --- |
-| Apple App Attestation Root CA | `src/apple/root-ca.ts` | https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem (listed at https://www.apple.com/certificateauthority/private/) |
+| Apple App Attestation Root CA | `src/ios/root-ca.ts` | https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem (listed at https://www.apple.com/certificateauthority/private/) |
 | Google hardware attestation roots (RSA, and the 2026 P-384 root) | `src/android/roots.ts` | https://android.googleapis.com/attestation/root (documented at https://developer.android.com/privacy-and-security/security-key-attestation) |
 | Attestation certificate status list (revocations) | fetched at runtime, `src/android/revocation.ts` | https://android.googleapis.com/attestation/status |
 

@@ -22,9 +22,9 @@ import {
 } from './android/play-integrity';
 import { RevocationList, type RevocationSnapshot } from './android/revocation';
 import { GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM } from './android/roots';
-import { verifyAssertion } from './apple/assertion';
-import { AttestationError, verifyAttestation } from './apple/attestation';
-import { APPLE_APP_ATTEST_ROOT_CA_PEM } from './apple/root-ca';
+import { verifyAssertion } from './ios/assertion';
+import { AttestationError, verifyAttestation } from './ios/attestation';
+import { APPLE_APP_ATTEST_ROOT_CA_PEM } from './ios/root-ca';
 import { ChallengeService, type VerifiedChallenge } from './challenge';
 import type {
   AndroidAttestationContext,

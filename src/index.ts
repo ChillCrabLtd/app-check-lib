@@ -65,11 +65,11 @@ export type {
 } from './android/play-integrity';
 
 // Lower-level building blocks, for callers that want App Attest verification without the token flow.
-export { AttestationError, verifyAttestation } from './apple/attestation';
-export type { AttestationInput, AttestationResult } from './apple/attestation';
-export { verifyAssertion } from './apple/assertion';
-export type { AssertionInput, AssertionResult } from './apple/assertion';
-export type { AuthenticatorExtensions } from './apple/authenticator-data';
-export { APPLE_APP_ATTEST_ROOT_CA_PEM } from './apple/root-ca';
+export { AttestationError, verifyAttestation } from './ios/attestation';
+export type { AttestationInput, AttestationResult } from './ios/attestation';
+export { verifyAssertion } from './ios/assertion';
+export type { AssertionInput, AssertionResult } from './ios/assertion';
+export type { AuthenticatorExtensions } from './ios/authenticator-data';
+export { APPLE_APP_ATTEST_ROOT_CA_PEM } from './ios/root-ca';
 export { parseCertificate } from './util/x509';
 export type { Certificate } from './util/x509';

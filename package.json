@@ -1,6 +1,6 @@
 {
   "name": "@chillcrab/app-check",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Apple App Attest and Android Play Integrity (or hardware key attestation) for Node.js backends, in TypeScript. Attest once, then verify short-lived, device-bound tokens statelessly at any scale.",
   "license": "MIT",
   "repository": {

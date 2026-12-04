@@ -2,8 +2,8 @@ import 'reflect-metadata'; // before @peculiar/x509, which needs it at load time
 import * as x509 from '@peculiar/x509';
 import type { webcrypto } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { verifyAttestation } from '../src/apple/attestation';
-import { APPLE_APP_ATTEST_ROOT_CA_PEM } from '../src/apple/root-ca';
+import { verifyAttestation } from '../src/ios/attestation';
+import { APPLE_APP_ATTEST_ROOT_CA_PEM } from '../src/ios/root-ca';
 import { base64Decode, pemToDer, utf8 } from '../src/util/bytes';
 import { decodeCbor } from '../src/util/cbor';
 import { importEcPublicKey, sha256, verifyEcdsa } from '../src/util/crypto';

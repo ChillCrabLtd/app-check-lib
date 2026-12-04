@@ -1,4 +1,4 @@
-import { parseAuthenticatorData } from './apple/authenticator-data';
+import { parseAuthenticatorData } from './ios/authenticator-data';
 import { AppCheckError } from './errors';
 import type { VerifiedAppToken } from './token';
 import { base64Decode, base64UrlEncode, concatBytes, equalBytes, utf8 } from './util/bytes';

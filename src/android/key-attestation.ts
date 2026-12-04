@@ -1,4 +1,4 @@
-import { AttestationError } from '../apple/attestation';
+import { AttestationError } from '../ios/attestation';
 import { equalBytes, utf8Decode } from '../util/bytes';
 import { TAG, decodeBoolean, decodeSmallInteger, derChildren, expectTag, parseDer, type DerElement } from '../util/der';
 import { isSignedBy, parseCertificate, parseName, type Certificate } from '../util/x509';

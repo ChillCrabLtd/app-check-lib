@@ -7,7 +7,7 @@ import type {
   PlayIntegrityResponseKeys,
   PlayProtectVerdict,
 } from './android/play-integrity';
-import type { AuthenticatorExtensions } from './apple/authenticator-data';
+import type { AuthenticatorExtensions } from './ios/authenticator-data';
 import type { AppCheckErrorCode } from './errors';
 import type { AppCheckStore } from './store';
 import type { Platform } from './token';
