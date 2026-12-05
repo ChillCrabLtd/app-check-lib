@@ -528,7 +528,7 @@ class AppCheckService implements AppCheck {
       requireLicensed: config.requireLicensed ?? false,
       playProtect: config.playProtect,
       allowTestResponses: config.allowTestResponses ?? false,
-      reattestAfterSeconds: seconds(config.reattestAfterSeconds, 7 * DAY_SECONDS, 'android.playIntegrity.reattestAfterSeconds'),
+      reattestAfterSeconds: seconds(config.reattestAfterSeconds, 30 * DAY_SECONDS, 'android.playIntegrity.reattestAfterSeconds'),
       check: hook(config.checkVerdict, 'android.playIntegrity.checkVerdict'),
       hardwareKey: config.hardwareKey ? resolveHardwareKey(config.hardwareKey) : undefined,
     };

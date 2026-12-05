@@ -715,6 +715,21 @@ describe('Choosing the Android flow', () => {
     }
   });
 
+  it('lets Play Integrity keys refresh for 30 days by default', async () => {
+    const service = build();
+    const integrity = await attest(service);
+    const { keyId } = await integrity.result;
+    const lifetime = 30 * 86_400_000;
+    clock += lifetime - 1000;
+    try {
+      await expect(refresh(service, integrity.key, keyId!)).resolves.toBeDefined();
+      clock += 1000;
+      await expect(refresh(service, integrity.key, keyId!)).rejects.toMatchObject({ code: 'unknown_key' });
+    } finally {
+      clock -= lifetime;
+    }
+  });
+
   it('rejects configurations that cannot work', () => {
     const misconfigured = (integrity: Partial<PlayIntegrityConfig> | null, android: Partial<AndroidConfig> = {}) =>
       expect(() => build(integrity, { android })).toThrow(expect.objectContaining({ code: 'misconfigured' }));

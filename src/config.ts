@@ -313,7 +313,7 @@ export interface PlayIntegrityConfig {
   hardwareKey?: PlayIntegrityHardwareKeyConfig;
   /**
    * How long a key registered through Play Integrity may keep refreshing tokens before
-   * the app must request a new verdict. Default 7 days. Each attestation costs one
+   * the app must request a new verdict. Default 30 days. Each attestation costs one
    * Play Integrity request from the app's daily quota (10,000 by default).
    */
   reattestAfterSeconds?: number;
