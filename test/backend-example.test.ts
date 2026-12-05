@@ -48,7 +48,7 @@ async function challenge(): Promise<string> {
 
 async function call(token: string, sign: ((message: string) => Promise<string>) | undefined, method: string, path: string, body?: string) {
   const headers: Record<string, string> = { 'x-app-check': token, 'content-type': 'application/json' };
-  if (sign) headers['x-app-check-proof'] = await makeProof(sign, { method, path, body });
+  if (sign) headers['x-app-check-proof'] = await makeProof(sign, { host: new URL(base).host, method, path, body });
   const response = await fetch(base + path, { method, headers, body });
   return { status: response.status, body: (await response.json()) as any };
 }
@@ -89,7 +89,7 @@ describe('example backend (node:http)', () => {
     expect(refreshed.status).toBe(200);
 
     // A proof for one body does not cover another.
-    const proof = await makeProof(key.sign, { method: 'POST', path: '/api/orders', body: '{"item":42}' });
+    const proof = await makeProof(key.sign, { host: new URL(base).host, method: 'POST', path: '/api/orders', body: '{"item":42}' });
     const tampered = await fetch(`${base}/api/orders`, {
       method: 'POST',
       headers: { 'x-app-check': exchange.body.token, 'x-app-check-proof': proof },
@@ -99,7 +99,7 @@ describe('example backend (node:http)', () => {
 
     // The server takes one Android flow only.
     const third = await challenge();
-    const other = await post('/app-check/android/key-attestation', { challenge: third, certificateChain: ['AAAA', 'AAAA'] });
+    const other = await post('/app-check/android/key-attestation', { challenge: third, certificateChain: ['AAAA', 'AAAA'], signature: 'AAAA' });
     expect([other.status, other.body.error.code]).toEqual([404, 'platform_not_configured']);
   });
 

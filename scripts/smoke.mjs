@@ -34,6 +34,22 @@ const token = await appCheck.verifyToken(String(exchange.body.token));
 check(token.platform === 'android' && token.debug, 'unexpected token');
 check((await appCheck.handle('ios/attest', { keyId: 'AAAA', challenge: 'x', attestation: 'AAAA' })).status === 400, 'bad request');
 
+// ES256 tokens: the issuer holds the private key, a verifier only the public key.
+const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const pem = async (format, key, label) =>
+  `-----BEGIN ${label}-----\n${btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey(format, key))))}\n-----END ${label}-----`;
+const es256 = createAppCheck({
+  store: new MemoryStore(),
+  secret: 'smoke-secret-smoke-secret-smoke-secret-01',
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  tokenKeys: { privateKey: await pem('pkcs8', pair.privateKey, 'PRIVATE KEY') },
+  debugTokens: [debugToken],
+});
+const signed = await es256.handle('debug', { debugToken, platform: 'ios' });
+check(signed.status === 200, `ES256 exchange ${JSON.stringify(signed.body)}`);
+const verifier = createAppCheck({ tokenKeys: { publicKeys: [await pem('spki', pair.publicKey, 'PUBLIC KEY')] }, debugTokens: [debugToken] });
+check((await verifier.verifyToken(String(signed.body.token))).platform === 'ios', 'ES256 verify');
+
 // Apple's published sample attestation against the real App Attest root (P-384, P-256, CBOR).
 const sample = JSON.parse(fixture('apple-attestation-sample.json'));
 const ios = await verifyAttestation({

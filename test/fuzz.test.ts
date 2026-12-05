@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MemoryStore, createAppCheck, type AppCheck } from '../src/index';
-import { base64Decode, base64Encode, equalBytes } from '../src/util/bytes';
+import { MemoryStore, createAppCheck, playIntegrityRequestHash, type AppCheck } from '../src/index';
+import { base64Decode, base64Encode, base64UrlEncode, equalBytes } from '../src/util/bytes';
 import { decodeCbor, type CborValue } from '../src/util/cbor';
 import { derChildren, parseDer } from '../src/util/der';
 import { parseCertificate } from '../src/util/x509';
-import { createFakeApple, createFakeKeystore, type FakeIosDevice, type FakeKeystoreKey } from './helpers';
+import { createFakeApple, createFakeKeystore, createFakePlayIntegrity, type FakeIosDevice, type FakeKeystoreKey } from './helpers';
 
 const APP_ID = 'ABCDE12345.com.example.app';
 const ROUNDS = 1500;
@@ -46,6 +46,8 @@ let fresh: { device: FakeIosDevice; attestation: Uint8Array };
 let registered: FakeIosDevice;
 let attestedKey: FakeKeystoreKey;
 let registeredKey: { keyId: string; signature: Uint8Array };
+/** A server on the other Android flow: Play Integrity with `hardwareKey`, and an input it accepts. */
+let integrity: { service: AppCheck; input: { challenge: string; integrityToken: string; publicKey: string; signature: string; certificateChain: string[] } };
 
 beforeAll(async () => {
   const apple = await createFakeApple();
@@ -53,6 +55,8 @@ beforeAll(async () => {
   service = createAppCheck({
     secret: 'test-secret-test-secret-test-secret-0123',
     store: new MemoryStore(),
+    // Every round reuses one challenge.
+    oneTimeChallenges: false,
     ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app', rootCertificate: apple.rootPem },
     android: {
       packageName: 'com.example.app',
@@ -70,8 +74,47 @@ beforeAll(async () => {
   const digest = new Uint8Array(32).fill(7);
   attestedKey = await keystore.createKey({ challenge, signatureDigest: digest });
   const key = await keystore.createKey({ challenge, signatureDigest: digest });
-  const { keyId } = await service.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+  const { keyId } = await service.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
   registeredKey = { keyId: keyId!, signature: base64Decode(await key.sign(challenge)) };
+
+  const play = await createFakePlayIntegrity();
+  const integrityService = createAppCheck({
+    secret: 'test-secret-test-secret-test-secret-0123',
+    store: new MemoryStore(),
+    oneTimeChallenges: false,
+    android: {
+      packageName: 'com.example.app',
+      certificateSha256Digests: ['07'.repeat(32)],
+      playIntegrity: { responseKeys: play.responseKeys, hardwareKey: { rootCertificates: [keystore.rootPem], revocationList: false } },
+    },
+  });
+  const integrityChallenge = (await integrityService.createChallenge()).challenge;
+  const deviceKey = await keystore.createKey({ challenge: integrityChallenge, signatureDigest: digest });
+  const integrityToken = await play.token({
+    requestDetails: {
+      requestPackageName: 'com.example.app',
+      nonce: await playIntegrityRequestHash(integrityChallenge, deviceKey.spki),
+      timestampMillis: String(Date.now() - 1000),
+    },
+    appIntegrity: {
+      appRecognitionVerdict: 'PLAY_RECOGNIZED',
+      packageName: 'com.example.app',
+      certificateSha256Digest: [base64UrlEncode(digest)],
+      versionCode: '1',
+    },
+    deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+  });
+  integrity = {
+    service: integrityService,
+    input: {
+      challenge: integrityChallenge,
+      integrityToken,
+      publicKey: deviceKey.publicKey,
+      signature: await deviceKey.sign(integrityChallenge),
+      certificateChain: deviceKey.chain,
+    },
+  };
+  expect(await integrityService.handle('android/play-integrity', integrity.input)).toMatchObject({ status: 200 });
 });
 
 // Whatever a client sends, the answer is a clean rejection: never a server error,
@@ -89,7 +132,7 @@ describe('corrupted input', () => {
       });
       expect([400, 403, 200]).toContain(result.status);
       if (result.status === 200) {
-        // Only the receipt, which this library does not use, may differ.
+        // Only the receipt may differ: Apple's signature does not cover it (see `ios.checkAttestation`).
         const parts = authenticatedParts(corrupted);
         expect(parts.length).toBe(original.length);
         parts.forEach((part, index) => expect(equalBytes(part, original[index])).toBe(true));
@@ -105,12 +148,64 @@ describe('corrupted input', () => {
       const corrupted = corrupt(chain[index], random);
       const result = await service.handle('android/key-attestation', {
         challenge,
+        signature: await attestedKey.sign(challenge),
         certificateChain: chain.map((certificate, i) => base64Encode(i === index ? corrupted : certificate)),
       });
       expect([400, 403, 200]).toContain(result.status);
       if (result.status === 200) {
         // The device's own copy of the root carries no trust and is replaced by ours.
         expect(index === chain.length - 1 || equalBytes(corrupted, chain[index])).toBe(true);
+      }
+    }
+  });
+
+  it('is rejected by android/key-attestation when the proof of possession is corrupted', async () => {
+    const random = generator(5);
+    const signature = base64Decode(await attestedKey.sign(challenge));
+    for (let round = 0; round < ROUNDS; round++) {
+      const corrupted = corrupt(signature, random);
+      const result = await service.handle('android/key-attestation', {
+        challenge,
+        signature: base64Encode(corrupted),
+        certificateChain: attestedKey.chain,
+      });
+      expect([400, 403, 200]).toContain(result.status);
+      if (result.status === 200) expect(equalBytes(corrupted, signature)).toBe(true);
+    }
+  });
+
+  it('is rejected by android/play-integrity with hardwareKey unless only the discarded root copy changed', async () => {
+    const random = generator(6);
+    const { service: integrityService, input } = integrity;
+    const chain = input.certificateChain.map(base64Decode);
+    const signature = base64Decode(input.signature);
+    for (let round = 0; round < ROUNDS; round++) {
+      // Each round corrupts one certificate of the chain, or the signature.
+      const index = Math.floor(random() * (chain.length + 1));
+      if (index === chain.length) {
+        const corrupted = corrupt(signature, random);
+        const result = await integrityService.handle('android/play-integrity', { ...input, signature: base64Encode(corrupted) });
+        expect([400, 403, 200]).toContain(result.status);
+        if (result.status === 200) expect(equalBytes(corrupted, signature)).toBe(true);
+        continue;
+      }
+      const corrupted = corrupt(chain[index], random);
+      const result = await integrityService.handle('android/play-integrity', {
+        ...input,
+        certificateChain: chain.map((certificate, i) => base64Encode(i === index ? corrupted : certificate)),
+      });
+      expect([400, 403, 200]).toContain(result.status);
+      if (result.status === 200) expect(index === chain.length - 1 || equalBytes(corrupted, chain[index])).toBe(true);
+    }
+  });
+
+  it('answers wrongly typed fields of android/play-integrity with 400', async () => {
+    const { service: integrityService, input } = integrity;
+    const values = [undefined, null, 5, true, '', 'not base64!', {}, [], [1, 2], ['', ''], ['AAAA'], Array(9).fill(input.certificateChain[0])];
+    for (const value of values) {
+      for (const field of ['certificateChain', 'signature', 'publicKey'] as const) {
+        const result = await integrityService.handle('android/play-integrity', { ...input, [field]: value });
+        expect([400, 403]).toContain(result.status);
       }
     }
   });

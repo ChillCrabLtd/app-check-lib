@@ -299,6 +299,35 @@ function parseAuthorizationList(element: DerElement): AuthorizationList {
   return list;
 }
 
+/**
+ * The part of the policy about the key itself, without the device and app checks:
+ * the attestation challenge, a hardware security level the chain backs, and a key
+ * generated inside the secure hardware. Returns the reason it fails, or `undefined`.
+ */
+export function evaluateHardwareKey(
+  description: KeyDescription,
+  policy: Pick<KeyAttestationPolicy, 'challenge' | 'requireStrongBox' | 'chainSecurityLevel'>,
+): string | undefined {
+  if (!equalBytes(description.attestationChallenge, policy.challenge)) {
+    return 'attestation challenge does not match';
+  }
+
+  const level = description.keyMintSecurityLevel;
+  if (description.attestationSecurityLevel !== level) return 'attestation and key security levels differ';
+  if (level === 'software') return 'key is not hardware-backed';
+  // StrongBox chains always say so; a TEE claiming StrongBox is caught here.
+  const chain = policy.chainSecurityLevel;
+  if (level === 'strongbox' && 'chainSecurityLevel' in policy && chain !== 'strongbox') {
+    return 'StrongBox claim is not backed by the certificate chain';
+  }
+  if (level === 'trusted-environment' && chain !== undefined && chain !== 'trusted-environment') {
+    return 'security level does not match the certificate chain';
+  }
+  if (policy.requireStrongBox && level !== 'strongbox') return 'key is not in StrongBox';
+  if (description.hardwareEnforced.origin !== ORIGIN_GENERATED) return 'key was not generated in secure hardware';
+  return undefined;
+}
+
 /** YYYYMM; YYYYMMDD (as some firmware reports it) is cut to YYYYMM; anything else is dropped. */
 function patchLevel(value: number): number | undefined {
   const text = String(value);
@@ -326,27 +355,11 @@ export interface KeyAttestationPolicy {
 
 /** Returns the reason the attested key fails the policy, or `undefined` when it passes. */
 export function evaluateKeyDescription(description: KeyDescription, policy: KeyAttestationPolicy): string | undefined {
-  if (!equalBytes(description.attestationChallenge, policy.challenge)) {
-    return 'attestation challenge does not match';
-  }
-
-  const level = description.keyMintSecurityLevel;
-  if (description.attestationSecurityLevel !== level) return 'attestation and key security levels differ';
-  if (level === 'software') return 'key is not hardware-backed';
-  // StrongBox chains always say so; a TEE claiming StrongBox is caught here.
-  const chain = policy.chainSecurityLevel;
-  if (level === 'strongbox' && 'chainSecurityLevel' in policy && chain !== 'strongbox') {
-    return 'StrongBox claim is not backed by the certificate chain';
-  }
-  if (level === 'trusted-environment' && chain !== undefined && chain !== 'trusted-environment') {
-    return 'security level does not match the certificate chain';
-  }
-  if (policy.requireStrongBox && level !== 'strongbox') return 'key is not in StrongBox';
+  const key = evaluateHardwareKey(description, policy);
+  if (key) return key;
 
   // Everything below must come from the secure hardware's own list.
-  const hardware = description.hardwareEnforced;
-  if (hardware.origin !== ORIGIN_GENERATED) return 'key was not generated in secure hardware';
-  const rootOfTrust = hardware.rootOfTrust;
+  const rootOfTrust = description.hardwareEnforced.rootOfTrust;
   if (!rootOfTrust) return 'attestation has no root of trust';
   if (!policy.bootStates.includes(rootOfTrust.verifiedBootState)) {
     return `verified boot state is ${rootOfTrust.verifiedBootState}`;

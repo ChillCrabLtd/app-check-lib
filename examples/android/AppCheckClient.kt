@@ -14,20 +14,27 @@
 //   // Play Integrity with standard requests (server: `android.playIntegrity.googleApi`).
 //   val appCheck = AppCheckClient(context, baseUrl, attestation = Attestation.PlayIntegrity(StandardPlayIntegrity(context, 123456789012L)))
 //
+//   // Play Integrity plus the device key's certificate chain (server: `android.playIntegrity.hardwareKey`).
+//   val appCheck = AppCheckClient(context, baseUrl, attestation = Attestation.PlayIntegrity(ClassicPlayIntegrity(context), attestKey = true))
+//
 //   // Hardware key attestation (server: `android.keyAttestation` instead), for apps that also run without Google Play.
 //   val appCheck = AppCheckClient(context, baseUrl, attestation = Attestation.KeyAttestation)
 //
-//   // With OkHttp:
-//   val client = OkHttpClient.Builder().addInterceptor { chain ->
+//   // With OkHttp. A network interceptor signs every attempt, including OkHttp's own retries and
+//   // redirects, so each carries a fresh proof for the URL it actually goes to:
+//   val client = OkHttpClient.Builder().addNetworkInterceptor { chain ->
 //       val request = chain.request()
 //       val body = request.body?.let { Buffer().also(it::writeTo).readByteArray() }
-//       val query = request.url.encodedQuery?.takeIf { it.isNotEmpty() }
-//       val pathAndQuery = request.url.encodedPath + (query?.let { "?$it" } ?: "")
+//       val url = request.url
+//       val query = url.encodedQuery?.takeIf { it.isNotEmpty() }
+//       val pathAndQuery = url.encodedPath + (query?.let { "?$it" } ?: "")
+//       val host = (if (':' in url.host) "[${url.host}]" else url.host) + ":${url.port}"
 //       val signed = request.newBuilder()
-//       appCheck.headers(request.method, pathAndQuery, body).forEach { (name, value) -> signed.header(name, value) }
+//       appCheck.headers(host, request.method, pathAndQuery, body).forEach { (name, value) -> signed.header(name, value) }
 //       chain.proceed(signed.build())
 //   }.build()
-//   // On a 401 whose error code starts with "token_": call invalidateToken() and retry once.
+//   // On a 401 whose error code starts with "token_", or is "proof_invalid" (the device clock may have
+//   // jumped since the last refresh): call invalidateToken() and retry once.
 //
 // Emulators cannot attest. Give debug builds a debug token that the development
 // server lists in `debugTokens`, and never ship one in a release build:
@@ -38,6 +45,7 @@
 package com.example.appcheck
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -52,6 +60,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -71,8 +80,13 @@ fun interface IntegrityTokenProvider {
 
 /** How the client registers its device key. */
 sealed interface Attestation {
-    /** A Play Integrity verdict bound to the device key: the standard flow. */
-    class PlayIntegrity(val provider: IntegrityTokenProvider) : Attestation
+    /**
+     * A Play Integrity verdict bound to the device key: the standard flow.
+     *
+     * @param attestKey also send the device key's certificate chain, so the server can check that the
+     * key is held by the secure hardware. Required when the server sets `android.playIntegrity.hardwareKey`.
+     */
+    class PlayIntegrity(val provider: IntegrityTokenProvider, val attestKey: Boolean = false) : Attestation
 
     /** The Keystore's certificate chain for the device key. Needs no Google Play. */
     data object KeyAttestation : Attestation
@@ -82,12 +96,15 @@ sealed interface Attestation {
  * @param baseUrl where the server mounts the exchange routes, e.g. `https://api.example.com/app-check`.
  * @param debugToken for debug builds on emulators and CI only; takes precedence over attestation.
  * @param attestation the attestation flow; Play Integrity with classic requests by default.
+ * @param strongBox keep the device key in StrongBox (Android 9+), as a server with `requireStrongBox`
+ * demands. Key generation then throws `StrongBoxUnavailableException` on devices without one.
  */
 class AppCheckClient(
     context: Context,
     baseUrl: String,
     private val debugToken: String? = null,
     private val attestation: Attestation = Attestation.PlayIntegrity(ClassicPlayIntegrity(context)),
+    private val strongBox: Boolean = false,
 ) {
     private val baseUrl = baseUrl.trimEnd('/')
     private val preferences = context.applicationContext.getSharedPreferences("app_check", Context.MODE_PRIVATE)
@@ -134,12 +151,14 @@ class AppCheckClient(
     }
 
     /**
-     * The headers to send with one API request: the token, plus a signature by the
-     * device key over the method, path, time and body when the server requires proofs.
+     * The headers to send with one API request: the token, plus a signature by the device key
+     * over the host, method, path, time, a nonce and the body when the server requires proofs.
      *
+     * @param host the host the request goes to, with the port unless it is 80 or 443, e.g.
+     * `api.example.com` (a port of 80 or 443 is dropped from what is signed anyway).
      * @param pathAndQuery exactly what goes on the wire, percent-encoded, e.g. `/api/orders?page=2`.
      */
-    fun headers(method: String, pathAndQuery: String, body: ByteArray? = null): Map<String, String> {
+    fun headers(host: String, method: String, pathAndQuery: String, body: ByteArray? = null): Map<String, String> {
         val digest = base64(MessageDigest.getInstance("SHA-256").digest(body ?: ByteArray(0)))
         while (true) {
             currentToken()
@@ -150,9 +169,10 @@ class AppCheckClient(
                 val privateKey = (if (debugToken == null) devicePrivateKey() else null)
                     ?: return@read mapOf(TOKEN_HEADER to current)
                 val timestamp = serverNow()
-                val message = "app-check-proof:v1\n${method.uppercase()}\n$pathAndQuery\n$timestamp\n$digest"
-                val signature = base64(sign(privateKey, message.toByteArray()))
-                mapOf(TOKEN_HEADER to current, PROOF_HEADER to "$timestamp.$digest.$signature")
+                val nonce = base64Url(ByteArray(16).also(random::nextBytes))
+                val message = proofMessage(host, method, pathAndQuery, timestamp, nonce, digest)
+                val signature = base64(sign(privateKey, message.toByteArray(Charsets.UTF_8)))
+                mapOf(TOKEN_HEADER to current, PROOF_HEADER to "$timestamp.$nonce.$digest.$signature")
             }
             if (headers != null) return headers
         }
@@ -182,7 +202,7 @@ class AppCheckClient(
     /** Registers a new device key, through whichever flow this client was built for. */
     private fun attest(): JSONObject {
         val exchange = when (attestation) {
-            is Attestation.PlayIntegrity -> attestWithPlayIntegrity(attestation.provider)
+            is Attestation.PlayIntegrity -> attestWithPlayIntegrity(attestation.provider, attestation.attestKey)
             Attestation.KeyAttestation -> attestWithKeyAttestation()
         }
         preferences.edit().putString(PREF_KEY_ID, exchange.getString("keyId")).apply()
@@ -192,25 +212,26 @@ class AppCheckClient(
     /**
      * Play Integrity: a new Keystore key, and a Play Integrity verdict bound to it and to the
      * server's challenge. Play errors (no Play Store, network, quota) propagate from
-     * the provider: retry later with backoff.
+     * the provider: retry later with backoff. With [attestKey], key generation can throw
+     * as described at [attestWithKeyAttestation].
      */
-    private fun attestWithPlayIntegrity(provider: IntegrityTokenProvider): JSONObject {
+    private fun attestWithPlayIntegrity(provider: IntegrityTokenProvider, attestKey: Boolean): JSONObject {
         val challenge = challenge()
-        val publicKey = generateDeviceKey(attestationChallenge = null).encoded
+        val publicKey = generateDeviceKey(attestationChallenge = if (attestKey) challenge.toByteArray() else null).encoded
         val integrityToken = provider.requestToken(playIntegrityRequestHash(challenge, publicKey))
         val privateKey = devicePrivateKey() ?: throw GeneralSecurityException("the new device key is not in the Keystore")
-        return post(
-            "android/play-integrity",
-            JSONObject()
-                .put("challenge", challenge)
-                .put("integrityToken", integrityToken)
-                .put("publicKey", base64(publicKey))
-                .put("signature", base64(sign(privateKey, challenge.toByteArray()))),
-        )
+        val body = JSONObject()
+            .put("challenge", challenge)
+            .put("integrityToken", integrityToken)
+            .put("publicKey", base64(publicKey))
+            .put("signature", base64(sign(privateKey, challenge.toByteArray())))
+        if (attestKey) body.put("certificateChain", certificateChain())
+        return post("android/play-integrity", body)
     }
 
     /**
-     * Key attestation: a new hardware key whose certificate chain carries the server's challenge.
+     * Key attestation: a new hardware key whose certificate chain carries the server's challenge,
+     * and the challenge signed with it to show the app holds the key.
      * `generateKeyPair` throws `java.security.ProviderException` on devices that cannot
      * attest, and when a device has temporarily run out of remotely provisioned
      * attestation keys (it fetches more when online): let it propagate and retry later.
@@ -218,11 +239,21 @@ class AppCheckClient(
     private fun attestWithKeyAttestation(): JSONObject {
         val challenge = challenge()
         generateDeviceKey(attestationChallenge = challenge.toByteArray())
+        val privateKey = devicePrivateKey() ?: throw GeneralSecurityException("the new device key is not in the Keystore")
+        return post(
+            "android/key-attestation",
+            JSONObject()
+                .put("challenge", challenge)
+                .put("certificateChain", certificateChain())
+                .put("signature", base64(sign(privateKey, challenge.toByteArray()))),
+        )
+    }
+
+    /** The device key's certificate chain, leaf first, each base64 DER. */
+    private fun certificateChain(): JSONArray {
         val chain = keyStore.getCertificateChain(KEY_ALIAS)
             ?: throw GeneralSecurityException("the device produced no attestation certificate chain")
-        val certificates = JSONArray()
-        chain.forEach { certificates.put(base64(it.encoded)) }
-        return post("android/key-attestation", JSONObject().put("challenge", challenge).put("certificateChain", certificates))
+        return JSONArray().also { certificates -> chain.forEach { certificates.put(base64(it.encoded)) } }
     }
 
     /** Replaces the device key. Its certificate chain carries [attestationChallenge] when one is given. */
@@ -233,6 +264,7 @@ class AppCheckClient(
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
         if (attestationChallenge != null) spec.setAttestationChallenge(attestationChallenge)
+        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) spec.setIsStrongBoxBacked(true)
         return KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).run {
             initialize(spec.build())
             generateKeyPair().public
@@ -270,6 +302,9 @@ class AppCheckClient(
 
     private fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
+    private fun base64Url(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
     private fun post(route: String, body: JSONObject): JSONObject {
         val connection = URL("$baseUrl/$route").openConnection() as HttpURLConnection
         try {
@@ -297,15 +332,40 @@ class AppCheckClient(
         }
     }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "app_check_device_key"
-        const val PREF_KEY_ID = "keyId"
-        const val TOKEN_HEADER = "X-App-Check"
-        const val PROOF_HEADER = "X-App-Check-Proof"
-        const val TIMEOUT_MILLIS = 15_000
+    companion object {
+        /**
+         * What a request proof signs, as the server's `createProofMessage` builds it. Test vector:
+         * host `API.Example.com:443`, method `post`, path `/api/orders?page=2`, timestamp 1700000000,
+         * nonce `AAECAwQFBgcICQoLDA0ODw`, body `{"item":42}` (digest
+         * `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`) give a message whose SHA-256 is
+         * `439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2`.
+         */
+        fun proofMessage(host: String, method: String, pathAndQuery: String, timestamp: Long, nonce: String, bodyDigest: String): String =
+            listOf("app-check-proof:v1", canonicalHost(host), method.uppercase(), pathAndQuery, timestamp.toString(), nonce, bodyDigest)
+                .joinToString("\n")
+
+        /** Lower case, no trailing dot, no port when it is 80 or 443: the form the server compares. */
+        fun canonicalHost(host: String): String {
+            var name = host.lowercase()
+            var port = ""
+            val colon = name.lastIndexOf(':')
+            if (colon >= 0 && ']' !in name.substring(colon)) {
+                port = name.substring(colon + 1)
+                name = name.substring(0, colon)
+            }
+            name = name.removeSuffix(".")
+            return if (port.isEmpty() || port == "80" || port == "443") name else "$name:$port"
+        }
+
+        private val random = SecureRandom()
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "app_check_device_key"
+        private const val PREF_KEY_ID = "keyId"
+        private const val TOKEN_HEADER = "X-App-Check"
+        private const val PROOF_HEADER = "X-App-Check-Proof"
+        private const val TIMEOUT_MILLIS = 15_000
 
         /** Refresh this long before the token expires (or halfway through a shorter-lived token). */
-        const val REFRESH_MARGIN_SECONDS = 300L
+        private const val REFRESH_MARGIN_SECONDS = 300L
     }
 }

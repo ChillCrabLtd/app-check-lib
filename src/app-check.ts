@@ -2,6 +2,7 @@ import {
   anySerialRevoked,
   evaluateKeyDescription,
   verifyKeyAttestation,
+  type KeyAttestationResult,
   type KeyDescription,
   type VerifiedBootState,
 } from './android/key-attestation';
@@ -35,14 +36,17 @@ import type {
   AppCheckRoute,
   ChallengeResponse,
   ExchangeResponse,
+  IosAttestationContext,
   IosConfig,
   KeyAttestationConfig,
   PlayIntegrityConfig,
+  PlayIntegrityHardwareKeyConfig,
 } from './config';
 import { AppCheckError, isAppCheckError } from './errors';
-import { verifyProof, type ProofInput } from './proof';
+import { canonicalProofHost, verifyProof, type ProofInput } from './proof';
 import type { AppCheckStore } from './store';
 import { TokenService, type Platform, type TokenSubject, type VerifiedAppToken } from './token';
+import { EcTokenKeys, HmacTokenKeys } from './token-keys';
 import { base64Decode, base64UrlEncode, equalBytes, pemToDer, utf8, utf8Decode } from './util/bytes';
 import { readBytes } from './util/body';
 import { HmacKeyRing, importEcPublicKey, sha256, verifyEcdsa } from './util/crypto';
@@ -67,6 +71,8 @@ const ROUTES: readonly AppCheckRoute[] = [
   'debug',
 ];
 const RESPONSE_HEADERS = { 'cache-control': 'no-store' };
+/** A host name or bracketed IPv6 address, with an optional port, in canonical form. */
+const HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)(:\d{1,5})?$/;
 
 export interface IosAttestInput {
   /** Key identifier from `DCAppAttestService.generateKey()` (base64). */
@@ -94,6 +100,12 @@ export interface AndroidPlayIntegrityInput {
   publicKey: string;
   /** SHA256withECDSA signature of the challenge's UTF-8 bytes by the device key, base64. */
   signature: string;
+  /**
+   * Required with `android.playIntegrity.hardwareKey`, otherwise ignored once its size is
+   * checked: the certificate chain of the device key, generated with the challenge as its
+   * attestation challenge, leaf first, each base64 DER.
+   */
+  certificateChain?: string[];
   /** Which of the configured packages the app is. Required with `googleApi` when several are configured. */
   packageName?: string;
 }
@@ -106,6 +118,8 @@ export interface AndroidKeyAttestationInput {
    * The attested key becomes the device key.
    */
   certificateChain: string[];
+  /** SHA256withECDSA signature of the challenge's UTF-8 bytes by the attested key, base64. */
+  signature: string;
   /** Optional: restrict the attestation to this one of the configured packages. */
   packageName?: string;
 }
@@ -128,6 +142,11 @@ export interface DebugExchangeInput {
 export interface VerifyRequestOptions {
   /** Header carrying the token. Default `X-App-Check`. */
   header?: string;
+  /**
+   * The host the client sent the request to, when `request.url` does not have it (behind
+   * a proxy that rewrites `Host`). Default: the host of `request.url`. Ignored with `proofHosts`.
+   */
+  host?: string;
   /**
    * Require a request proof signed by the token's device key. Default true; with
    * `false` a copied token works on its own until it expires. Debug tokens are exempt.
@@ -158,8 +177,6 @@ export interface AppCheck {
    */
   attestAndroidPlayIntegrity(input: AndroidPlayIntegrityInput): Promise<ExchangeResponse>;
   /** Registers a hardware-attested Keystore key and returns a token. Verified offline. */
-  attestAndroidPlayIntegrity(input: AndroidPlayIntegrityInput): Promise<ExchangeResponse>;
-  /** Registers a hardware-attested Keystore key and returns a token. Verified offline. */
   attestAndroidKeyAttestation(input: AndroidKeyAttestationInput): Promise<ExchangeResponse>;
   /** Exchanges a signature from a registered Keystore key for a token, whichever way it was attested. */
   assertAndroid(input: AndroidAssertInput): Promise<ExchangeResponse>;
@@ -168,12 +185,12 @@ export interface AppCheck {
    * emulators and CI; only works when `debugTokens` is configured.
    */
   exchangeDebugToken(input: DebugExchangeInput): Promise<ExchangeResponse>;
-  /** Verifies an app check token. One HMAC, no I/O; throws `AppCheckError` when invalid. */
+  /** Verifies an app check token. One signature check, no I/O; throws `AppCheckError` when invalid. */
   verifyToken(token: string | null | undefined): Promise<VerifiedAppToken>;
   /**
    * Verifies that a request was signed by the device key a token is bound to, so a
-   * token lifted from a device can't be used elsewhere. One signature check, no I/O.
-   * Debug tokens have no device key and pass without a proof.
+   * token lifted from a device can't be used elsewhere. One signature check, and no I/O
+   * unless `oneTimeProofs` is on. Debug tokens have no device key and pass without a proof.
    */
   verifyProof(token: VerifiedAppToken, input: ProofInput): Promise<void>;
   /** Verifies the token and, unless `requireProof` is false, the request proof of a Web `Request`. */
@@ -219,6 +236,8 @@ interface AndroidKeyRecord {
   rv?: string[];
   /** Set when the attestation key came from Remote Key Provisioning. */
   rkp?: 1;
+  /** Play Integrity: set when the key's certificate chain was verified too (`hardwareKey`). */
+  hw?: 1;
   /** Attested OS patch level, YYYYMM. */
   pl?: number;
   /** Play Integrity: device recognition labels. */
@@ -238,6 +257,7 @@ interface ResolvedIos {
   reattestAfterSeconds?: number;
   allowedValidationCategories?: number[];
   root: Certificate;
+  check?: (attestation: IosAttestationContext) => boolean | Promise<boolean>;
 }
 
 interface ResolvedPlayIntegrity {
@@ -251,6 +271,18 @@ interface ResolvedPlayIntegrity {
   allowTestResponses: boolean;
   reattestAfterSeconds: number;
   check?: (verdict: IntegrityVerdict, context: { packageName: string }) => boolean | Promise<boolean>;
+  hardwareKey?: ResolvedHardwareKey;
+}
+
+interface ResolvedHardwareKey {
+  roots: Certificate[];
+  bootStates: VerifiedBootState[];
+  selfSignedBootKeys: Uint8Array[];
+  /** The same keys, base64url, to compare with the ones stored in key records. */
+  acceptedBootKeys: Set<string>;
+  requireStrongBox: boolean;
+  requireRemoteProvisioning: boolean;
+  revocation?: RevocationList;
 }
 
 interface ResolvedAndroid {
@@ -282,7 +314,8 @@ export function createAppCheck(config: AppCheckConfig): AppCheck {
 
 class AppCheckService implements AppCheck {
   private readonly store?: AppCheckStore;
-  private readonly challenges: ChallengeService;
+  /** Absent on a service that only verifies ES256 tokens and has no `secret`. */
+  private readonly challenges?: ChallengeService;
   private readonly tokens: TokenService;
   private readonly ios?: ResolvedIos;
   private readonly android?: ResolvedAndroid;
@@ -292,31 +325,54 @@ class AppCheckService implements AppCheck {
   private readonly challengeTtlSeconds: number;
   private readonly clockSkewSeconds: number;
   private readonly proofMaxAgeSeconds: number;
+  private readonly proofHosts?: readonly string[];
   private readonly oneTimeChallenges: boolean;
+  private readonly oneTimeProofs: boolean;
   private readonly exposeErrorDetails: boolean;
   private readonly onEvent?: (event: AppCheckEvent) => void;
   private readonly now: () => number;
 
   constructor(config: AppCheckConfig) {
     const secrets = (Array.isArray(config.secret) ? config.secret : [config.secret]).filter(
-      (secret) => secret !== undefined && secret !== '',
+      (secret): secret is string => secret !== undefined && secret !== '',
     );
-    if (secrets.length === 0) throw new AppCheckError('misconfigured', 'secret is required');
     if (secrets.some((secret) => typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH)) {
       throw new AppCheckError('misconfigured', `secret must be at least ${MIN_SECRET_LENGTH} characters`);
+    }
+    const tokenKeys = config.tokenKeys === undefined ? undefined : new EcTokenKeys(config.tokenKeys);
+    // Challenges are always HMACs; tokens too unless tokenKeys is set.
+    if (secrets.length === 0 && (!tokenKeys || config.ios || config.android)) {
+      throw new AppCheckError('misconfigured', 'secret is required');
+    }
+    if (tokenKeys && !tokenKeys.canSign && (config.ios || config.android)) {
+      throw new AppCheckError('misconfigured', 'tokenKeys.privateKey is required to issue tokens for ios or android');
     }
 
     this.store = config.store;
     this.tokenTtlSeconds = seconds(config.tokenTtlSeconds, 3600, 'tokenTtlSeconds');
     this.challengeTtlSeconds = seconds(config.challengeTtlSeconds, 300, 'challengeTtlSeconds');
     this.clockSkewSeconds = seconds(config.clockSkewSeconds, 60, 'clockSkewSeconds', 0);
-    this.proofMaxAgeSeconds = seconds(config.proofMaxAgeSeconds, 300, 'proofMaxAgeSeconds');
-    this.oneTimeChallenges = config.oneTimeChallenges ?? false;
+    this.proofMaxAgeSeconds = seconds(config.proofMaxAgeSeconds, 60, 'proofMaxAgeSeconds');
+    this.oneTimeChallenges = config.oneTimeChallenges ?? this.store != null;
+    this.oneTimeProofs = config.oneTimeProofs ?? false;
     this.exposeErrorDetails = config.exposeErrorDetails ?? false;
     this.onEvent = config.onEvent;
     this.now = config.now ?? Date.now;
     if (this.oneTimeChallenges && !this.store) {
       throw new AppCheckError('misconfigured', 'oneTimeChallenges requires a store');
+    }
+    // Without an atomic add, concurrent copies of one proof could all get through.
+    if (this.oneTimeProofs && typeof this.store?.add !== 'function') {
+      throw new AppCheckError('misconfigured', 'oneTimeProofs requires a store that implements add');
+    }
+    if (config.proofHosts !== undefined) {
+      const hosts = Array.isArray(config.proofHosts)
+        ? config.proofHosts.map((host) => (typeof host === 'string' ? canonicalProofHost(host) : ''))
+        : [];
+      if (hosts.length === 0 || hosts.some((host) => !HOST_PATTERN.test(host))) {
+        throw new AppCheckError('misconfigured', 'proofHosts must list host names, e.g. ["api.example.com"]');
+      }
+      this.proofHosts = [...new Set(hosts)];
     }
 
     // Entries are trimmed and empties dropped so the list can come straight from a split env var.
@@ -331,10 +387,10 @@ class AppCheckService implements AppCheck {
     if (config.ios) this.ios = this.resolveIos(config.ios);
     if (config.android) this.android = this.resolveAndroid(config.android);
 
-    const keys = new HmacKeyRing(secrets);
-    this.challenges = new ChallengeService(keys, this.challengeTtlSeconds);
+    const keys = secrets.length > 0 ? new HmacKeyRing(secrets) : undefined;
+    if (keys) this.challenges = new ChallengeService(keys, this.challengeTtlSeconds);
     this.tokens = new TokenService(
-      keys,
+      tokenKeys ?? new HmacTokenKeys(keys!),
       config.issuer ?? 'app-check',
       this.tokenTtlSeconds,
       this.clockSkewSeconds,
@@ -370,6 +426,7 @@ class AppCheckService implements AppCheck {
         ios.reattestAfterSeconds === undefined ? undefined : seconds(ios.reattestAfterSeconds, 0, 'ios.reattestAfterSeconds'),
       allowedValidationCategories: ios.allowedValidationCategories,
       root,
+      check: hook(ios.checkAttestation, 'ios.checkAttestation'),
     };
   }
 
@@ -426,14 +483,15 @@ class AppCheckService implements AppCheck {
       playProtect: config.playProtect,
       allowTestResponses: config.allowTestResponses ?? false,
       reattestAfterSeconds: seconds(config.reattestAfterSeconds, 7 * DAY_SECONDS, 'android.playIntegrity.reattestAfterSeconds'),
-      check: config.checkVerdict,
+      check: hook(config.checkVerdict, 'android.playIntegrity.checkVerdict'),
+      hardwareKey: config.hardwareKey ? resolveHardwareKey(config.hardwareKey) : undefined,
     };
   }
 
   // ---------------------------------------------------------------- exchanges
 
   async createChallenge(): Promise<ChallengeResponse> {
-    const { challenge } = await this.challenges.issue(this.nowSeconds());
+    const { challenge } = await this.requireChallenges().issue(this.nowSeconds());
     return { challenge, expiresIn: this.challengeTtlSeconds };
   }
 
@@ -460,10 +518,25 @@ class AppCheckService implements AppCheck {
       if (ios.allowedValidationCategories && (category === undefined || !ios.allowedValidationCategories.includes(category))) {
         throw new AppCheckError('attestation_rejected', `validation category ${category ?? 'missing'} is not accepted`);
       }
-      await this.consumeChallenge(challenge, now);
+      if (ios.check) {
+        await runCheck('checkAttestation', 'attestation', () =>
+          ios.check!({
+            appId: attested.appId,
+            keyId: input.keyId,
+            publicKey: attested.publicKey,
+            environment: attested.environment,
+            receipt: attested.receipt,
+            extensions: attested.extensions,
+          }),
+        );
+      }
 
       const deviceId = `ios:${base64UrlEncode(keyId)}`;
       const development = attested.environment === 'development';
+      const response = await this.issueToken(
+        { platform: 'ios', appId: attested.appId, deviceId, proofKey: proofKeyOf(attested.publicKey), development },
+        now,
+      );
       // A key can only be attested once on the device, so an existing record means this is a
       // retry of the same attestation. Keep the record: overwriting would reset its counter.
       if ((await store.get(deviceId)) === null) {
@@ -477,13 +550,8 @@ class AppCheckService implements AppCheck {
         };
         await store.put(deviceId, JSON.stringify(record), { ttlSeconds: ios.keyTtlSeconds });
       }
-      return {
-        response: await this.issueToken(
-          { platform: 'ios', appId: attested.appId, deviceId, proofKey: proofKeyOf(attested.publicKey), development },
-          now,
-        ),
-        event: { deviceId, appId: attested.appId, extensions: attested.extensions },
-      };
+      await this.consumeChallenge(challenge, now);
+      return { response, event: { deviceId, appId: attested.appId, extensions: attested.extensions } };
     });
   }
 
@@ -519,17 +587,14 @@ class AppCheckService implements AppCheck {
         appId: record.app,
         previousCounter: record.c,
       });
-      await this.consumeChallenge(challenge, now);
+      const response = await this.issueToken(
+        { platform: 'ios', appId: record.app, deviceId, proofKey: proofKeyOf(base64Decode(record.pk)), development },
+        now,
+      );
       // Persisting the counter also slides the key's expiry forward.
       await store.put(deviceId, JSON.stringify({ ...record, c: asserted.counter }), { ttlSeconds: ios.keyTtlSeconds });
-
-      return {
-        response: await this.issueToken(
-          { platform: 'ios', appId: record.app, deviceId, proofKey: proofKeyOf(base64Decode(record.pk)), development },
-          now,
-        ),
-        event: { deviceId, appId: record.app, extensions: asserted.extensions },
-      };
+      await this.consumeChallenge(challenge, now);
+      return { response, event: { deviceId, appId: record.app, extensions: asserted.extensions } };
     });
   }
 
@@ -550,6 +615,7 @@ class AppCheckService implements AppCheck {
         throw new AppCheckError('invalid_request', 'certificateChain must be the certificate chain, leaf first');
       }
       const chain = certificates.map((certificate, index) => decodeField(certificate, `certificateChain[${index}]`));
+      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature'));
 
       // Offline apart from the status list, a static file refreshed about once a day.
       const status = policy.revocation ? await policy.revocation.snapshot(store, this.now()) : undefined;
@@ -560,26 +626,7 @@ class AppCheckService implements AppCheck {
         nowMs: this.now(),
         clockSkewMs: this.clockSkewSeconds * 1000,
       });
-      // The attestation names the package itself; accept it when it is one of ours.
-      let packageName: string | undefined;
-      let failure: string | undefined;
-      for (const candidate of candidates) {
-        const reason = evaluateKeyDescription(attested.keyDescription, {
-          challenge: utf8(input.challenge),
-          packageName: candidate,
-          certificateDigests: android.certificateDigests,
-          bootStates: policy.bootStates,
-          requireStrongBox: policy.requireStrongBox,
-          selfSignedBootKeys: policy.selfSignedBootKeys,
-          chainSecurityLevel: attested.chainSecurityLevel,
-        });
-        if (reason === undefined) {
-          packageName = candidate;
-          break;
-        }
-        failure ??= reason;
-      }
-      if (packageName === undefined) throw new AppCheckError('attestation_rejected', failure);
+      const packageName = acceptKeyDescription(attested, input.challenge, candidates, android, policy);
       const description = attested.keyDescription;
       if (policy.requireRemoteProvisioning && attested.provisioning !== 'remote') {
         throw new AppCheckError('attestation_rejected', 'attestation key is factory-provisioned, and only RKP is accepted');
@@ -588,27 +635,24 @@ class AppCheckService implements AppCheck {
       if (policy.minPatchLevel !== undefined && !(patchLevel !== undefined && patchLevel >= policy.minPatchLevel)) {
         throw new AppCheckError('attestation_rejected', `security patch level ${patchLevel ?? 'missing'} is too old`);
       }
+      // The chain is public: only whoever holds the attested key can sign the challenge with it.
+      await verifyChallengeSignature(attested.publicKey, signature, input.challenge, 'the attested key');
       if (policy.check) {
-        // Documented as "return false or throw": both are a rejection, not a server error.
-        let accepted: boolean;
-        try {
-          accepted = await policy.check(description, {
+        await runCheck('checkAttestation', 'attestation', () =>
+          policy.check!(description, {
             packageName,
             provisioning: attested.provisioning,
             chainSerials: [...attested.chainSerials],
-          });
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          throw new AppCheckError('attestation_rejected', `attestation rejected by checkAttestation: ${reason}`, {
-            cause: error,
-          });
-        }
-        if (!accepted) throw new AppCheckError('attestation_rejected', 'attestation rejected by checkAttestation');
+          }),
+        );
       }
-      await this.consumeChallenge(challenge, now);
 
       const keyId = base64UrlEncode(await sha256(attested.publicKey));
       const deviceId = `android:${keyId}`;
+      const response = await this.issueToken(
+        { platform: 'android', appId: packageName, deviceId, proofKey: proofKeyOf(attested.publicKey), development: false },
+        now,
+      );
       // What the policy checked, so later refreshes can be held to a policy tightened since,
       // and to revocations published since.
       const record: AndroidKeyRecord = {
@@ -616,24 +660,12 @@ class AppCheckService implements AppCheck {
         at: now,
         app: packageName,
         sig: description.softwareEnforced.attestationApplicationId?.signatureDigests.map(base64UrlEncode) ?? [],
-        boot: description.hardwareEnforced.rootOfTrust?.verifiedBootState,
-        // Policy evaluation already made sure a StrongBox claim is backed by the chain.
-        sb: description.keyMintSecurityLevel === 'strongbox' ? 1 : undefined,
-        bk:
-          description.hardwareEnforced.rootOfTrust?.verifiedBootState === 'self-signed'
-            ? base64UrlEncode(description.hardwareEnforced.rootOfTrust.verifiedBootKey)
-            : undefined,
-        rv: attested.chainSerials,
-        rkp: attested.provisioning === 'remote' ? 1 : undefined,
+        ...hardwareRecordFields(attested),
         pl: patchLevel,
       };
       // The record expires when the key is due for re-attestation.
       await store.put(deviceId, JSON.stringify(record), { ttlSeconds: policy.reattestAfterSeconds });
-
-      const response = await this.issueToken(
-        { platform: 'android', appId: packageName, deviceId, proofKey: proofKeyOf(attested.publicKey), development: false },
-        now,
-      );
+      await this.consumeChallenge(challenge, now);
       return {
         response: { ...response, keyId },
         event: { deviceId, appId: packageName, warning: staleWarning(status, this.now()) },
@@ -658,23 +690,19 @@ class AppCheckService implements AppCheck {
 
       // The device key must be a P-256 key, and the caller must hold it.
       const publicKey = decodeField(input.publicKey, 'publicKey');
-      let key: CryptoKey;
-      try {
-        ecPointFromSpki(publicKey);
-        key = await importEcPublicKey(publicKey, 'P-256');
-      } catch {
-        throw new AppCheckError('invalid_request', 'publicKey must be a P-256 SubjectPublicKeyInfo');
-      }
       const signature = parseEcdsaSignature(decodeField(input.signature, 'signature'));
-      if (!(await verifyEcdsa(key, 'SHA-256', signature, utf8(input.challenge)))) {
-        throw new AppCheckError('attestation_rejected', 'signature does not match publicKey');
-      }
+      await verifyChallengeSignature(publicKey, signature, input.challenge, 'publicKey');
+      const candidates = input.packageName === undefined ? android.packageNames : [input.packageName];
+      // Checked before the verdict, which may cost a call to Google.
+      const hardware = integrity.hardwareKey
+        ? await this.verifyHardwareKey(integrity.hardwareKey, input.certificateChain, publicKey, input.challenge, candidates)
+        : undefined;
 
       const packageName =
         input.packageName ?? (android.packageNames.length === 1 || !integrity.needsPackageName ? android.packageNames[0] : undefined);
       const verdict = await integrity.decoder.decode(input.integrityToken, packageName);
       const reason = evaluateIntegrityVerdict(verdict, {
-        packageNames: input.packageName === undefined ? android.packageNames : [input.packageName],
+        packageNames: candidates,
         requestHash: await playIntegrityRequestHash(input.challenge, publicKey),
         certificateDigests: android.certificateDigests,
         appRecognition: integrity.appRecognition,
@@ -688,20 +716,18 @@ class AppCheckService implements AppCheck {
       });
       if (reason) throw new AppCheckError('attestation_rejected', reason);
       const appId = verdict.requestDetails!.requestPackageName!;
-      if (integrity.check) {
-        let accepted: boolean;
-        try {
-          accepted = await integrity.check(verdict, { packageName: appId });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new AppCheckError('attestation_rejected', `verdict rejected by checkVerdict: ${message}`, { cause: error });
-        }
-        if (!accepted) throw new AppCheckError('attestation_rejected', 'verdict rejected by checkVerdict');
+      // The key was made by the same app the verdict is about.
+      if (hardware && hardware.packageName !== appId) {
+        throw new AppCheckError('attestation_rejected', 'certificateChain was made by a different package than the verdict names');
       }
-      await this.consumeChallenge(challenge, now);
+      if (integrity.check) await runCheck('checkVerdict', 'verdict', () => integrity.check!(verdict, { packageName: appId }));
 
       const keyId = base64UrlEncode(await sha256(publicKey));
       const deviceId = `android:${keyId}`;
+      const response = await this.issueToken(
+        { platform: 'android', appId, deviceId, proofKey: proofKeyOf(publicKey), development: false },
+        now,
+      );
       const app = verdict.appIntegrity;
       const record: AndroidKeyRecord = {
         m: 'pi',
@@ -719,14 +745,11 @@ class AppCheckService implements AppCheck {
         ar: app?.appRecognitionVerdict ?? 'UNEVALUATED',
         lic: verdict.accountDetails?.appLicensingVerdict === 'LICENSED' ? 1 : undefined,
         pp: verdict.environmentDetails?.playProtectVerdict,
+        ...(hardware ? { hw: 1, ...hardwareRecordFields(hardware.attested) } : {}),
       };
       await store.put(deviceId, JSON.stringify(record), { ttlSeconds: integrity.reattestAfterSeconds });
-
-      const response = await this.issueToken(
-        { platform: 'android', appId, deviceId, proofKey: proofKeyOf(publicKey), development: false },
-        now,
-      );
-      return { response: { ...response, keyId }, event: { deviceId, appId } };
+      await this.consumeChallenge(challenge, now);
+      return { response: { ...response, keyId }, event: { deviceId, appId, warning: staleWarning(hardware?.status, this.now()) } };
     });
   }
 
@@ -766,10 +789,11 @@ class AppCheckService implements AppCheck {
       // An attestation key revoked since this key was registered (a leaked keybox, say)
       // takes the key with it. The list is cached, so this rarely costs any I/O.
       let warning: string | undefined;
-      if (hardware?.revocation && record.rv) {
+      const revocation = hardware?.revocation ?? integrity?.hardwareKey?.revocation;
+      if (revocation && record.rv) {
         let status: RevocationSnapshot | undefined;
         try {
-          status = await hardware.revocation.snapshot(store, this.now());
+          status = await revocation.snapshot(store, this.now());
         } catch {
           // The key passed the check when it was registered; a refresh is not held up
           // by the status list being unreachable.
@@ -781,21 +805,12 @@ class AppCheckService implements AppCheck {
         }
         warning ??= staleWarning(status, this.now());
       }
+      const response = await this.issueToken(
+        { platform: 'android', appId: record.app, deviceId, proofKey: proofKeyOf(base64Decode(record.pk)), development: false },
+        now,
+      );
       await this.consumeChallenge(challenge, now);
-
-      return {
-        response: await this.issueToken(
-          {
-            platform: 'android',
-            appId: record.app,
-            deviceId,
-            proofKey: proofKeyOf(base64Decode(record.pk)),
-            development: false,
-          },
-          now,
-        ),
-        event: { deviceId, appId: record.app, warning },
-      };
+      return { response, event: { deviceId, appId: record.app, warning } };
     });
   }
 
@@ -835,7 +850,16 @@ class AppCheckService implements AppCheck {
   }
 
   verifyProof(token: VerifiedAppToken, input: ProofInput): Promise<void> {
-    return verifyProof(token, input, { nowSeconds: this.nowSeconds(), maxAgeSeconds: this.proofMaxAgeSeconds });
+    return verifyProof(token, input, {
+      nowSeconds: this.nowSeconds(),
+      maxAgeSeconds: this.proofMaxAgeSeconds,
+      hosts: this.proofHosts,
+      // Kept while a proof with that nonce could still be accepted, from either side of the window.
+      // The store may keep its own clock: the skew is added on top of the proof's remaining life.
+      remember: this.oneTimeProofs
+        ? (deviceId, nonce, ttlSeconds) => this.addOnce(`proof:${deviceId}:${nonce}`, ttlSeconds + this.clockSkewSeconds)
+        : undefined,
+    });
   }
 
   async verifyRequest(request: Request, options: VerifyRequestOptions = {}): Promise<VerifiedAppToken> {
@@ -845,6 +869,7 @@ class AppCheckService implements AppCheck {
       const url = new URL(request.url);
       await this.verifyProof(token, {
         proof: request.headers.get(options.proofHeader ?? 'x-app-check-proof'),
+        host: options.host ?? url.host,
         method: request.method,
         path: url.pathname + url.search,
         // Cloned so the handler can still read the body afterwards.
@@ -895,6 +920,7 @@ class AppCheckService implements AppCheck {
             integrityToken: text(fields, 'integrityToken', 32_768),
             publicKey: text(fields, 'publicKey', 1024),
             signature: text(fields, 'signature', 256),
+            certificateChain: fields.certificateChain === undefined ? undefined : certificateList(fields.certificateChain),
             packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', 256),
           });
           break;
@@ -902,6 +928,7 @@ class AppCheckService implements AppCheck {
           result = await this.attestAndroidKeyAttestation({
             challenge: text(fields, 'challenge', 128),
             certificateChain: certificateList(fields.certificateChain),
+            signature: text(fields, 'signature', 256),
             packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', 256),
           });
           break;
@@ -991,6 +1018,12 @@ class AppCheckService implements AppCheck {
     return this.android;
   }
 
+  private requireChallenges(): ChallengeService {
+    // A service that only verifies tokens does not serve the exchange routes.
+    if (!this.challenges) throw new AppCheckError('not_found', 'challenges need a secret; this service only verifies tokens');
+    return this.challenges;
+  }
+
   private requireStore(): AppCheckStore {
     if (!this.store) throw new AppCheckError('misconfigured', 'device keys require a store');
     return this.store;
@@ -998,7 +1031,7 @@ class AppCheckService implements AppCheck {
 
   private async checkChallenge(challenge: string, nowSeconds: number): Promise<VerifiedChallenge> {
     if (typeof challenge !== 'string') throw new AppCheckError('invalid_request', 'challenge is required');
-    const verified = await this.challenges.verify(challenge, nowSeconds);
+    const verified = await this.requireChallenges().verify(challenge, nowSeconds);
     if (this.oneTimeChallenges && (await this.requireStore().get(`challenge:${verified.id}`)) !== null) {
       throw new AppCheckError('invalid_challenge', 'challenge was already used');
     }
@@ -1008,9 +1041,55 @@ class AppCheckService implements AppCheck {
   /** Marks a challenge used. Called only once verification passed, so a failed attempt can be retried. */
   private async consumeChallenge(challenge: VerifiedChallenge, nowSeconds: number): Promise<void> {
     if (!this.oneTimeChallenges) return;
-    await this.requireStore().put(`challenge:${challenge.id}`, '1', {
-      ttlSeconds: challenge.expiresAt - nowSeconds + this.clockSkewSeconds,
+    const ttlSeconds = Math.max(1, challenge.expiresAt - nowSeconds + this.clockSkewSeconds);
+    if (!(await this.addOnce(`challenge:${challenge.id}`, ttlSeconds))) {
+      throw new AppCheckError('invalid_challenge', 'challenge was already used');
+    }
+  }
+
+  /** Records `key` and returns true, or returns false when it is already recorded. Atomic when the store has `add`. */
+  private async addOnce(key: string, ttlSeconds: number): Promise<boolean> {
+    const store = this.requireStore();
+    if (store.add) return store.add(key, '1', { ttlSeconds });
+    if ((await store.get(key)) !== null) return false;
+    await store.put(key, '1', { ttlSeconds });
+    return true;
+  }
+
+  /**
+   * Play Integrity with `hardwareKey`: the device key's certificate chain must lead to a
+   * Google root, certify exactly the key the verdict is bound to, carry the challenge,
+   * and describe a locked, verified device and one of our apps. A verdict relayed from
+   * another device does not change what the key's own hardware reports.
+   */
+  private async verifyHardwareKey(
+    policy: ResolvedHardwareKey,
+    certificates: string[] | undefined,
+    publicKey: Uint8Array,
+    challenge: string,
+    candidates: string[],
+  ): Promise<{ attested: KeyAttestationResult; packageName: string; status?: RevocationSnapshot }> {
+    if (!Array.isArray(certificates) || certificates.length < 2 || certificates.length > 8) {
+      throw new AppCheckError('invalid_request', "certificateChain is required: the device key's certificate chain, leaf first");
+    }
+    const chain = certificates.map((certificate, index) => decodeField(certificate, `certificateChain[${index}]`));
+    const status = policy.revocation ? await policy.revocation.snapshot(this.requireStore(), this.now()) : undefined;
+    const attested = await verifyKeyAttestation({
+      chain,
+      roots: policy.roots,
+      revokedSerials: status?.serials ?? new Set<string>(),
+      nowMs: this.now(),
+      clockSkewMs: this.clockSkewSeconds * 1000,
     });
+    // Compared as points, so a different but equivalent encoding of the same key still matches.
+    if (!equalBytes(ecPointFromSpki(attested.publicKey), ecPointFromSpki(publicKey))) {
+      throw new AppCheckError('attestation_rejected', 'certificateChain certifies a different key than publicKey');
+    }
+    const packageName = acceptKeyDescription(attested, challenge, candidates, this.requireAndroid(), policy);
+    if (policy.requireRemoteProvisioning && attested.provisioning !== 'remote') {
+      throw new AppCheckError('attestation_rejected', 'attestation key is factory-provisioned, and only RKP is accepted');
+    }
+    return { attested, packageName, status };
   }
 
   private async issueToken(subject: TokenSubject, nowSeconds: number): Promise<ExchangeResponse> {
@@ -1098,39 +1177,21 @@ function decodeField(value: unknown, name: string): Uint8Array {
 }
 
 function resolveKeyAttestation(config: KeyAttestationConfig): ResolvedKeyAttestation {
-  let roots: Certificate[];
-  try {
-    roots = (config.rootCertificates ?? GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM).map((anchor) =>
-      parseCertificate(typeof anchor === 'string' ? pemToDer(anchor) : anchor),
-    );
-  } catch (error) {
-    throw new AppCheckError('misconfigured', 'android.keyAttestation.rootCertificates could not be parsed', { cause: error });
-  }
-  const bootStates = config.bootStates ?? ['verified'];
-  const selfSignedBootKeys = (config.selfSignedBootKeys ?? []).map((key) =>
-    decodeDigest(key, 'android.keyAttestation.selfSignedBootKeys'),
-  );
-  if (bootStates.includes('self-signed') && selfSignedBootKeys.length === 0) {
-    throw new AppCheckError(
-      'misconfigured',
-      "android.keyAttestation.bootStates includes 'self-signed': list the accepted OS signing keys in selfSignedBootKeys",
-    );
-  }
+  const roots = parseRoots(config.rootCertificates, 'android.keyAttestation.rootCertificates');
+  const boot = resolveBootPolicy(config, 'android.keyAttestation');
   const minPatchLevel = config.minPatchLevel;
   if (minPatchLevel !== undefined && !(Number.isInteger(minPatchLevel) && /^(19|20)\d\d(0[1-9]|1[0-2])$/.test(String(minPatchLevel)))) {
     throw new AppCheckError('misconfigured', 'android.keyAttestation.minPatchLevel must be a YYYYMM number, e.g. 202501');
   }
   return {
     roots,
-    bootStates,
-    selfSignedBootKeys,
-    acceptedBootKeys: new Set(selfSignedBootKeys.map(base64UrlEncode)),
+    ...boot,
     requireStrongBox: config.requireStrongBox ?? false,
     requireRemoteProvisioning: config.requireRemoteProvisioning ?? false,
     minPatchLevel,
     reattestAfterSeconds: seconds(config.reattestAfterSeconds, 30 * DAY_SECONDS, 'android.keyAttestation.reattestAfterSeconds'),
-    revocation: config.revocationList === false ? undefined : new RevocationList(config.revocationList),
-    check: config.checkAttestation,
+    revocation: revocationList(config.revocationList, 'android.keyAttestation.revocationList'),
+    check: hook(config.checkAttestation, 'android.keyAttestation.checkAttestation'),
   };
 }
 
@@ -1198,7 +1259,146 @@ function playIntegrityPolicyDrift(
   if (integrity.playProtect && !(record.pp !== undefined && integrity.playProtect.includes(record.pp))) {
     return `Play Protect verdict ${record.pp ?? 'missing'} is no longer accepted`;
   }
+  const hardware = integrity.hardwareKey;
+  if (hardware) {
+    if (record.hw !== 1 || !record.boot) return 'device key was registered without its certificate chain, which is now required';
+    if (!hardware.bootStates.includes(record.boot)) return `verified boot state ${record.boot} is no longer accepted`;
+    if (record.boot === 'self-signed' && !(record.bk !== undefined && hardware.acceptedBootKeys.has(record.bk))) {
+      return 'self-signed OS boot key is no longer accepted';
+    }
+    if (hardware.revocation && !record.rv) return 'device key was registered without its certificate serials';
+    if (hardware.requireStrongBox && record.sb !== 1) return 'device key is not in StrongBox, which is now required';
+    if (hardware.requireRemoteProvisioning && record.rkp !== 1) {
+      return 'device key was not certified through Remote Key Provisioning, which is now required';
+    }
+  }
   return undefined;
+}
+
+/**
+ * Runs a `check…` hook. Documented as "return false or throw": both are a rejection,
+ * not a server error. `subject` names what was rejected in the reason.
+ */
+async function runCheck(name: string, subject: string, check: () => boolean | Promise<boolean>): Promise<void> {
+  let accepted: boolean;
+  try {
+    accepted = await check();
+  } catch (error) {
+    // A hook that calls out (to Apple, say) can answer `provider_unavailable` so the client retries.
+    if (isAppCheckError(error)) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new AppCheckError('attestation_rejected', `${subject} rejected by ${name}: ${reason}`, { cause: error });
+  }
+  if (!accepted) throw new AppCheckError('attestation_rejected', `${subject} rejected by ${name}`);
+}
+
+/** A `check…` option: a function, or unset. */
+function hook<T extends (...args: never[]) => unknown>(value: T | undefined, name: string): T | undefined {
+  if (value !== undefined && typeof value !== 'function') throw new AppCheckError('misconfigured', `${name} must be a function`);
+  return value;
+}
+
+function revocationList(value: unknown, name: string): RevocationList | undefined {
+  if (value === false) return undefined;
+  if (value !== undefined && (value === null || typeof value !== 'object')) {
+    throw new AppCheckError('misconfigured', `${name} must be false or an object`);
+  }
+  return new RevocationList(value as { fetch?: typeof fetch; url?: string } | undefined);
+}
+
+/**
+ * Applies the key, device and app policy to an attested key description, for each package
+ * it may come from (the attestation names the package itself). Returns the accepted package.
+ */
+function acceptKeyDescription(
+  attested: KeyAttestationResult,
+  challenge: string,
+  candidates: string[],
+  android: ResolvedAndroid,
+  policy: { bootStates: VerifiedBootState[]; selfSignedBootKeys: Uint8Array[]; requireStrongBox: boolean },
+): string {
+  let failure: string | undefined;
+  for (const candidate of candidates) {
+    const reason = evaluateKeyDescription(attested.keyDescription, {
+      challenge: utf8(challenge),
+      packageName: candidate,
+      certificateDigests: android.certificateDigests,
+      bootStates: policy.bootStates,
+      requireStrongBox: policy.requireStrongBox,
+      selfSignedBootKeys: policy.selfSignedBootKeys,
+      chainSecurityLevel: attested.chainSecurityLevel,
+    });
+    if (reason === undefined) return candidate;
+    failure ??= reason;
+  }
+  throw new AppCheckError('attestation_rejected', failure);
+}
+
+/** What a hardware attestation says about a key, stored to re-check it at each refresh. */
+function hardwareRecordFields(attested: KeyAttestationResult): Pick<AndroidKeyRecord, 'boot' | 'sb' | 'bk' | 'rv' | 'rkp'> {
+  const rootOfTrust = attested.keyDescription.hardwareEnforced.rootOfTrust;
+  return {
+    boot: rootOfTrust?.verifiedBootState,
+    // Policy evaluation already made sure a StrongBox claim is backed by the chain.
+    sb: attested.keyDescription.keyMintSecurityLevel === 'strongbox' ? 1 : undefined,
+    bk: rootOfTrust?.verifiedBootState === 'self-signed' ? base64UrlEncode(rootOfTrust.verifiedBootKey) : undefined,
+    rv: attested.chainSerials,
+    rkp: attested.provisioning === 'remote' ? 1 : undefined,
+  };
+}
+
+/**
+ * Proof of possession at attestation: `signature` is the challenge signed by the P-256
+ * key `spki`, which the reasons call `name`.
+ */
+async function verifyChallengeSignature(spki: Uint8Array, signature: Uint8Array, challenge: string, name: string): Promise<void> {
+  let key: CryptoKey;
+  try {
+    ecPointFromSpki(spki);
+    key = await importEcPublicKey(spki, 'P-256');
+  } catch {
+    throw new AppCheckError('invalid_request', `${name} must be a P-256 key`);
+  }
+  if (!(await verifyEcdsa(key, 'SHA-256', signature, utf8(challenge)))) {
+    throw new AppCheckError('attestation_rejected', `signature does not match ${name}`);
+  }
+}
+
+function resolveHardwareKey(config: PlayIntegrityHardwareKeyConfig): ResolvedHardwareKey {
+  const name = 'android.playIntegrity.hardwareKey';
+  if (config === null || typeof config !== 'object') throw new AppCheckError('misconfigured', `${name} must be an object`);
+  return {
+    roots: parseRoots(config.rootCertificates, `${name}.rootCertificates`),
+    ...resolveBootPolicy(config, name),
+    requireStrongBox: config.requireStrongBox ?? false,
+    requireRemoteProvisioning: config.requireRemoteProvisioning ?? false,
+    revocation: revocationList(config.revocationList, `${name}.revocationList`),
+  };
+}
+
+function resolveBootPolicy(
+  config: { bootStates?: VerifiedBootState[]; selfSignedBootKeys?: string[] },
+  name: string,
+): { bootStates: VerifiedBootState[]; selfSignedBootKeys: Uint8Array[]; acceptedBootKeys: Set<string> } {
+  const bootStates = config.bootStates ?? ['verified'];
+  const selfSignedBootKeys = (config.selfSignedBootKeys ?? []).map((key) => decodeDigest(key, `${name}.selfSignedBootKeys`));
+  if (bootStates.includes('self-signed') && selfSignedBootKeys.length === 0) {
+    throw new AppCheckError(
+      'misconfigured',
+      `${name}.bootStates includes 'self-signed': list the accepted OS signing keys in selfSignedBootKeys`,
+    );
+  }
+  return { bootStates, selfSignedBootKeys, acceptedBootKeys: new Set(selfSignedBootKeys.map(base64UrlEncode)) };
+}
+
+function parseRoots(anchors: Array<string | Uint8Array> | undefined, name: string): Certificate[] {
+  try {
+    return (anchors ?? GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM).map((anchor) =>
+      parseCertificate(typeof anchor === 'string' ? pemToDer(anchor) : anchor),
+    );
+  } catch (error) {
+    throw new AppCheckError('misconfigured', `${name} could not be parsed`, { cause: error });
+  }
 }
 
 /** An ECDSA P-256 signature as java.security.Signature produces it (DER), or raw r||s. */

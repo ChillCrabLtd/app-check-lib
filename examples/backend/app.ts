@@ -21,9 +21,10 @@ export function createAppServer(appCheck: AppCheck): Server {
 }
 
 async function route(appCheck: AppCheck, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  // `request.url` is the path and query exactly as the client sent them, which is what it signed.
-  const target = request.url ?? '/';
-  const { pathname } = new URL(target, 'http://localhost');
+  // Read the way `verifyRequest` and the clients read it: `.` and `..` segments resolved,
+  // and an empty query (a bare `?`) left out.
+  const url = new URL(request.url ?? '/', 'http://localhost');
+  const { pathname } = url;
 
   if (pathname.startsWith(EXCHANGE_PREFIX)) {
     if (request.method !== 'POST') {
@@ -44,12 +45,15 @@ async function route(appCheck: AppCheck, request: IncomingMessage, response: Ser
     let caller: VerifiedAppToken;
     let body: Buffer | undefined;
     try {
-      // The token first: one HMAC, and nothing is read for callers without one.
+      // The token first: one signature check, and nothing is read for callers without one.
       caller = await appCheck.verifyToken(header(request, 'x-app-check'));
       await appCheck.verifyProof(caller, {
         proof: header(request, 'x-app-check-proof'),
+        // The host the client sent the request to. Not used when `proofHosts` is set, which
+        // is how to run behind a proxy that rewrites Host.
+        host: header(request, 'host'),
         method: request.method ?? 'GET',
-        path: target,
+        path: pathname + url.search,
         // Read only once the signature checks out, then compared with the signed digest.
         body: async () => (body = await readBody(request, MAX_API_BODY_BYTES)),
       });

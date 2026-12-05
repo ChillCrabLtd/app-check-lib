@@ -30,6 +30,9 @@ function androidConfig({ packageName, certificateSha256Digests, playIntegrity, .
   return { packageName, certificateSha256Digests, playIntegrity, keyAttestation };
 }
 
+/** Well-formed (raw r||s) but signing nothing: for requests that must fail before the signature is checked. */
+const ANY_SIGNATURE = Buffer.alloc(64, 1).toString('base64');
+
 const vectorNames = Object.keys(files)
   .filter((file) => file.endsWith('.pem'))
   .map((file) => file.slice(file.lastIndexOf('/') + 1, -4));
@@ -181,7 +184,7 @@ describe('Android key attestation flow', () => {
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, packageName: PACKAGE, signatureDigest: DIGEST });
 
-    const attested = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const attested = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     expect(attested.keyId).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const token = await appCheck.verifyToken(attested.token);
     expect(token).toMatchObject({ platform: 'android', appId: PACKAGE, deviceId: `android:${attested.keyId}` });
@@ -199,7 +202,7 @@ describe('Android key attestation flow', () => {
       const { appCheck } = setup({ rootCertificates: [source.rootPem] });
       const challenge = await challengeOf(appCheck);
       const key = await source.createKey({ challenge, signatureDigest: DIGEST });
-      const attempt = appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      const attempt = appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
       if (outcome === 'accept') await expect(attempt).resolves.toBeDefined();
       else await expect(attempt).rejects.toMatchObject(rejected('expired'));
     }
@@ -219,7 +222,7 @@ describe('Android key attestation flow', () => {
       const { appCheck } = setup();
       const challenge = await challengeOf(appCheck);
       const key = await keystore.createKey({ challenge, signatureDigest: DIGEST, ...keyOptions });
-      await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected(reason));
+      await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected(reason));
     }
   });
 
@@ -227,22 +230,22 @@ describe('Android key attestation flow', () => {
     const custom = setup({ bootStates: ['verified', 'self-signed'], selfSignedBootKeys: [BOOT_KEY_HEX] });
     let challenge = await challengeOf(custom.appCheck);
     let key = await keystore.createKey({ challenge, signatureDigest: DIGEST, bootState: 1 });
-    await expect(custom.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).resolves.toBeDefined();
+    await expect(custom.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).resolves.toBeDefined();
 
     const strongboxKeystore = await createFakeKeystore({ chainSecurityLevel: 'StrongBox' });
     const strongbox = setup({ requireStrongBox: true, rootCertificates: [strongboxKeystore.rootPem, keystore.rootPem] });
     challenge = await challengeOf(strongbox.appCheck);
     key = await strongboxKeystore.createKey({ challenge, signatureDigest: DIGEST, securityLevel: 1 });
-    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('security level'));
+    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('security level'));
     key = await keystore.createKey({ challenge, signatureDigest: DIGEST, securityLevel: 1 });
-    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('StrongBox'));
+    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('StrongBox'));
     key = await strongboxKeystore.createKey({ challenge, signatureDigest: DIGEST, securityLevel: 2 });
-    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).resolves.toBeDefined();
+    await expect(strongbox.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).resolves.toBeDefined();
 
     const patched = setup({ checkAttestation: (description) => (description.hardwareEnforced.osPatchLevel ?? 0) >= 202701 });
     challenge = await challengeOf(patched.appCheck);
     key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(patched.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('checkAttestation'));
+    await expect(patched.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('checkAttestation'));
 
     // Throwing is a rejection too, not a server error.
     const throwing = setup({
@@ -252,10 +255,10 @@ describe('Android key attestation flow', () => {
     });
     challenge = await challengeOf(throwing.appCheck);
     key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(throwing.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(
+    await expect(throwing.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(
       rejected('security patch too old'),
     );
-    expect(await throwing.appCheck.handle('android/key-attestation', { challenge, certificateChain: key.chain })).toMatchObject({
+    expect(await throwing.appCheck.handle('android/key-attestation', { challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).toMatchObject({
       status: 403,
       body: { error: { code: 'attestation_rejected' } },
     });
@@ -284,7 +287,7 @@ describe('Android key attestation flow', () => {
     const register = async (keyOptions: Partial<Parameters<FakeKeystore['createKey']>[0]> = {}, source = keystore) => {
       const challenge = await challengeOf(appCheck);
       const key = await source.createKey({ challenge, signatureDigest: DIGEST, ...keyOptions });
-      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
       return async (service: ReturnType<typeof createAppCheck>) => {
         const next = await challengeOf(service);
         return service.assertAndroid({ keyId: keyId!, challenge: next, signature: await key.sign(next) });
@@ -315,7 +318,7 @@ describe('Android key attestation flow', () => {
     // A record without the attested policy fields cannot be checked, so it is re-attested.
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     const { pk, at, app } = JSON.parse((await store.get(`android:${keyId}`))!);
     await store.put(`android:${keyId}`, JSON.stringify({ pk, at, app }));
     const next = await challengeOf(appCheck);
@@ -329,17 +332,17 @@ describe('Android key attestation flow', () => {
     const strict = setup({ rootCertificates: [factory.rootPem, keystore.rootPem], requireRemoteProvisioning: true });
     let challenge = await challengeOf(strict.appCheck);
     const leakedKeybox = await factory.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(strict.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: leakedKeybox.chain })).rejects.toMatchObject(
+    await expect(strict.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: leakedKeybox.chain, signature: await leakedKeybox.sign(challenge) })).rejects.toMatchObject(
       rejected('factory-provisioned'),
     );
     const rkp = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(strict.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: rkp.chain })).resolves.toBeDefined();
+    await expect(strict.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: rkp.chain, signature: await rkp.sign(challenge) })).resolves.toBeDefined();
 
     // A factory key registered before the option was turned on must attest again.
     const lenient = setup({ rootCertificates: [factory.rootPem] });
     challenge = await challengeOf(lenient.appCheck);
     const key = await factory.createKey({ challenge, signatureDigest: DIGEST });
-    const { keyId } = await lenient.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const { keyId } = await lenient.appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     const tightened = createAppCheck({
       secret: SECRET,
       store: lenient.store,
@@ -365,9 +368,9 @@ describe('Android key attestation flow', () => {
     const { appCheck, store } = setup({ minPatchLevel: 202601 });
     let challenge = await challengeOf(appCheck);
     const old = await keystore.createKey({ challenge, signatureDigest: DIGEST, patchLevel: 202412 });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: old.chain })).rejects.toMatchObject(rejected('202412 is too old'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: old.chain, signature: await old.sign(challenge) })).rejects.toMatchObject(rejected('202412 is too old'));
     const current = await keystore.createKey({ challenge, signatureDigest: DIGEST, patchLevel: 202602 });
-    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: current.chain });
+    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: current.chain, signature: await current.sign(challenge) });
 
     const raised = createAppCheck({
       secret: SECRET,
@@ -399,7 +402,7 @@ describe('Android key attestation flow', () => {
     });
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     expect(seen).toEqual([{ packageName: PACKAGE, provisioning: 'remote', chainSerials: key.serials.map((serial) => serial.replace(/^0+/, '')) }]);
   });
 
@@ -410,31 +413,31 @@ describe('Android key attestation flow', () => {
     const { appCheck } = setup({ bootStates: ['verified', 'self-signed'], selfSignedBootKeys: ['ab'.repeat(32)] });
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST, bootState: 1 });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('boot key'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('boot key'));
   });
 
   it('requires consistent security levels', async () => {
     const { appCheck } = setup();
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST, securityLevel: 1, keyMintSecurityLevel: 2 });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('levels differ'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('levels differ'));
     // A TEE chain cannot carry a StrongBox key, whatever the extension says.
     const forged = await keystore.createKey({ challenge, signatureDigest: DIGEST, securityLevel: 2 });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: forged.chain })).rejects.toMatchObject(rejected('not backed'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: forged.chain, signature: await forged.sign(challenge) })).rejects.toMatchObject(rejected('not backed'));
   });
 
   it('reads YYYYMMDD patch levels as YYYYMM', async () => {
     const { appCheck } = setup({ minPatchLevel: 202502 });
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST, patchLevel: 20250105 });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(rejected('202501 is too old'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(rejected('202501 is too old'));
   });
 
   it('rejects a key generated for another challenge', async () => {
     const { appCheck } = setup();
     const key = await keystore.createKey({ challenge: await challengeOf(appCheck), signatureDigest: DIGEST });
     await expect(
-      appCheck.attestAndroidKeyAttestation({ challenge: await challengeOf(appCheck), certificateChain: key.chain }),
+      appCheck.attestAndroidKeyAttestation({ challenge: await challengeOf(appCheck), certificateChain: key.chain, signature: ANY_SIGNATURE }),
     ).rejects.toMatchObject(rejected('challenge does not match'));
   });
 
@@ -449,7 +452,7 @@ describe('Android key attestation flow', () => {
       const challenge = await challengeOf(appCheck);
       const key = await source.createKey({ challenge, packageName: 'com.attacker', bootState: 2, deviceLocked: false });
       const forged = await key.forgeChild({ challenge, packageName: PACKAGE, signatureDigest: DIGEST });
-      await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: forged })).rejects.toMatchObject({
+      await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: forged, signature: ANY_SIGNATURE })).rejects.toMatchObject({
         code: 'attestation_rejected',
         message: expect.stringMatching(/shape of a key attestation|attestation extension found outside the leaf/),
       });
@@ -461,7 +464,7 @@ describe('Android key attestation flow', () => {
     const { appCheck } = setup();
     const challenge = await challengeOf(appCheck);
     const key = await other.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).rejects.toMatchObject(
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).rejects.toMatchObject(
       rejected('Google hardware attestation root'),
     );
   });
@@ -480,7 +483,7 @@ describe('Android key attestation flow', () => {
       const challenge = await challengeOf(appCheck);
       const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
       serialToRevoke?.(key.serials);
-      return appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      return appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     }
 
     it('is fetched once a day and shared through the store', async () => {
@@ -529,7 +532,7 @@ describe('Android key attestation flow', () => {
       const { appCheck, store, advance } = setup({ revocationList: { fetch: fetcher } }, { onEvent: (event) => events.push(event) });
       let challenge = await challengeOf(appCheck);
       const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
       challenge = await challengeOf(appCheck);
       await expect(appCheck.assertAndroid({ keyId: keyId!, challenge, signature: await key.sign(challenge) })).resolves.toBeDefined();
       expect(state.calls).toBe(1); // the refresh reused the cached list
@@ -551,7 +554,7 @@ describe('Android key attestation flow', () => {
       const { appCheck, store } = setup({ revocationList: { fetch: fetcher } });
       let challenge = await challengeOf(appCheck);
       const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
       const { rv: _, ...older } = JSON.parse((await store.get(`android:${keyId}`))!);
       await store.put(`android:${keyId}`, JSON.stringify(older));
       challenge = await challengeOf(appCheck);
@@ -622,7 +625,7 @@ describe('Android key attestation flow', () => {
       const { appCheck, store, advance } = setup({ revocationList: { fetch: fetcher } }, { onEvent: (event) => events.push(event) });
       let challenge = await challengeOf(appCheck);
       const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
 
       // Google is unreachable for four days.
       state.fail = true;
@@ -663,7 +666,7 @@ describe('Android key attestation flow', () => {
     const { appCheck, store, advance } = setup({ reattestAfterSeconds: 1000 });
     let challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     const record = await store.get(`android:${keyId}`);
 
     advance(999);
@@ -686,9 +689,31 @@ describe('Android key attestation flow', () => {
 
     // The app attests a fresh key and carries on.
     const fresh = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    const again = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: fresh.chain });
+    const again = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: fresh.chain, signature: await fresh.sign(challenge) });
     const next = await challengeOf(appCheck);
     await expect(appCheck.assertAndroid({ keyId: again.keyId!, challenge: next, signature: await fresh.sign(next) })).resolves.toBeDefined();
+  });
+
+  it('requires the attested key to sign the challenge', async () => {
+    const { appCheck } = setup();
+    const challenge = await challengeOf(appCheck);
+    const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+    const other = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+    // A certificate chain is public: whoever copies one cannot register a key they do not hold.
+    await expect(
+      appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await other.sign(challenge) }),
+    ).rejects.toMatchObject(rejected('signature does not match the attested key'));
+    await expect(
+      appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(`${challenge}x`) }),
+    ).rejects.toMatchObject(rejected('signature does not match'));
+    expect(await appCheck.handle('android/key-attestation', { challenge, certificateChain: key.chain })).toMatchObject({
+      status: 400,
+      body: { error: { code: 'invalid_request' } },
+    });
+    // Failed attempts leave the challenge usable.
+    await expect(
+      appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) }),
+    ).resolves.toBeDefined();
   });
 
   it('rejects signatures from another key, for another challenge, or malformed', async () => {
@@ -696,7 +721,7 @@ describe('Android key attestation flow', () => {
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
     const intruder = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
 
     const next = await challengeOf(appCheck);
     await expect(appCheck.assertAndroid({ keyId: keyId!, challenge: next, signature: await intruder.sign(next) })).rejects.toMatchObject({
@@ -714,24 +739,25 @@ describe('Android key attestation flow', () => {
   });
 
   it('supports several package names', async () => {
-    const { appCheck } = setup({ packageName: [PACKAGE, 'com.example.app.beta'] });
+    // One challenge for several attempts, to compare their outcomes.
+    const { appCheck } = setup({ packageName: [PACKAGE, 'com.example.app.beta'] }, { oneTimeChallenges: false });
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, packageName: 'com.example.app.beta', signatureDigest: DIGEST });
     // The attestation says which package made the key; the client does not have to.
-    const result = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain });
+    const result = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
     expect((await appCheck.verifyToken(result.token)).appId).toBe('com.example.app.beta');
-    const named = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, packageName: 'com.example.app.beta' });
+    const named = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge), packageName: 'com.example.app.beta' });
     expect((await appCheck.verifyToken(named.token)).appId).toBe('com.example.app.beta');
     // A package the client does name must be the one that created the key, and a configured one.
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, packageName: PACKAGE })).rejects.toMatchObject(
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge), packageName: PACKAGE })).rejects.toMatchObject(
       rejected('different package'),
     );
     const foreign = await keystore.createKey({ challenge, packageName: 'com.evil.clone', signatureDigest: DIGEST });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: foreign.chain })).rejects.toMatchObject(
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: foreign.chain, signature: await foreign.sign(challenge) })).rejects.toMatchObject(
       rejected('different package'),
     );
     await expect(
-      appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, packageName: 'com.evil' }),
+      appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge), packageName: 'com.evil' }),
     ).rejects.toMatchObject({ code: 'invalid_request' });
   });
 
@@ -739,12 +765,12 @@ describe('Android key attestation flow', () => {
     const { appCheck } = setup();
     const challenge = await challengeOf(appCheck);
     const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA'] })).rejects.toMatchObject({ code: 'invalid_request' });
-    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA', 'AAAA'] })).rejects.toMatchObject(rejected('malformed'));
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA'], signature: ANY_SIGNATURE })).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA', 'AAAA'], signature: ANY_SIGNATURE })).rejects.toMatchObject(rejected('malformed'));
 
     expect(await appCheck.handle('android/key-attestation', { challenge, certificateChain: 'nope' })).toMatchObject({ status: 400 });
     expect(await appCheck.handle('android/key-attestation', { challenge })).toMatchObject({ status: 400 });
-    expect(await appCheck.handle('android/key-attestation', { challenge, certificateChain: key.chain })).toMatchObject({
+    expect(await appCheck.handle('android/key-attestation', { challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).toMatchObject({
       status: 200,
       body: { keyId: expect.any(String) },
     });

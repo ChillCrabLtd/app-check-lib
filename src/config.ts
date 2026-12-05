@@ -14,10 +14,19 @@ import type { Platform } from './token';
 
 export interface AppCheckConfig {
   /**
-   * Secret(s) that sign tokens and challenges, at least 32 characters each.
-   * To rotate, put the new secret first and keep the old one until its tokens expire.
+   * Secret(s) that sign challenges, and tokens (HS256) unless `tokenKeys` is set; at least
+   * 32 characters each. To rotate, put the new secret first and keep the old one until
+   * its tokens and challenges expire. Required, except on a service that only verifies
+   * tokens with `tokenKeys`.
    */
-  secret: string | string[];
+  secret?: string | string[];
+  /**
+   * Sign tokens with ES256 (ECDSA P-256) instead of HS256. With HS256 every service that
+   * verifies tokens holds the secret, and so could also make them; with `tokenKeys` only
+   * the service that issues tokens holds the private key. Tokens of one algorithm are
+   * never accepted by a server set up for the other.
+   */
+  tokenKeys?: TokenKeysConfig;
   /** Where device keys live (`MemoryStore`, or your own over Redis, SQL…). Required as soon as `ios` or `android` is configured. */
   store?: AppCheckStore;
   ios?: IosConfig;
@@ -42,18 +51,36 @@ export interface AppCheckConfig {
   /** How long a challenge stays usable. Default 300 (5 minutes). */
   challengeTtlSeconds?: number;
   /**
-   * Record used challenges in the store and refuse to accept one twice.
-   * Costs a read and a write per exchange; off by default because challenges are
-   * short-lived and iOS assertions already carry a replay counter.
+   * Record used challenges in the store and refuse to accept one twice. Default true
+   * when a `store` is set. Costs a read and a write per exchange. Concurrent requests
+   * with one challenge are only refused reliably when the store implements `add`.
    */
   oneTimeChallenges?: boolean;
   /** `iss` claim of issued tokens. Default "app-check". */
   issuer?: string;
   /**
    * How far a request proof's timestamp may be from the server's clock, either way.
-   * Default 300. Clients should derive server time from `expiresAt - expiresIn`.
+   * Default 60. Clients should derive server time from `expiresAt - expiresIn`.
    */
   proofMaxAgeSeconds?: number;
+  /**
+   * Refuse a request proof whose nonce the same device already used, so a captured
+   * request cannot be sent again even within `proofMaxAgeSeconds`. Default false.
+   * Needs a `store` that implements `add` (one write per request, kept until the proof
+   * has expired), shared between instances. An HTTP client that resends a request on
+   * its own, after a dropped connection or for a redirect, must sign it again.
+   */
+  oneTimeProofs?: boolean;
+  /**
+   * Public host names of this API, e.g. `['api.example.com']`, with the port unless it
+   * is 80 or 443. Every proof signs the host the client sent it to. With this list, a
+   * proof must be signed for one of these hosts, and the request's `Host` header is not
+   * needed. Without it, the proof must match the request's host, which works only if
+   * `Host` reaches this service unchanged and requests for other hosts never do
+   * (whoever replays a proof also picks `Host`). Set it behind a proxy that rewrites
+   * `Host`, and when several services accept the same tokens.
+   */
+  proofHosts?: string[];
   /** Tolerated clock difference when checking timestamps. Default 60. */
   clockSkewSeconds?: number;
   /** Include the specific failure reason in error responses. Leave off in production. */
@@ -62,6 +89,23 @@ export interface AppCheckConfig {
   onEvent?: (event: AppCheckEvent) => void;
   /** Clock override for tests, in milliseconds. */
   now?: () => number;
+}
+
+export interface TokenKeysConfig {
+  /**
+   * P-256 private key in unencrypted PKCS #8 PEM ("BEGIN PRIVATE KEY"), on the service
+   * that issues tokens: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+   * -pkeyopt ec_param_enc:named_curve`. Its public half is accepted automatically.
+   * `\n` escapes, as some environments store multi-line values, are read as line breaks.
+   */
+  privateKey?: string;
+  /**
+   * P-256 public keys in SPKI PEM ("BEGIN PUBLIC KEY") whose tokens are accepted:
+   * `openssl pkey -pubout`. On services that only verify, the issuer's public key; on
+   * the issuer, the previous key while rotating, until its tokens expire. A token names
+   * its key (`kid`, the RFC 7638 thumbprint), so keys are only ever picked from this list.
+   */
+  publicKeys?: string[];
 }
 
 export interface IosConfig {
@@ -94,14 +138,41 @@ export interface IosConfig {
    * gets `unknown_key` at its next refresh and must attest again.
    */
   allowedValidationCategories?: number[];
+  /**
+   * Extra policy on a new key, e.g. Apple's fraud metric: send `receipt` to Apple's
+   * App Attest data endpoint (with a DeviceCheck key) and refuse devices that attested
+   * too many keys. Return false, or throw, to reject with `attestation_rejected`.
+   * Runs only when a key is attested.
+   */
+  checkAttestation?: (attestation: IosAttestationContext) => boolean | Promise<boolean>;
   /** Trust anchor override (PEM or DER) for tests. Defaults to Apple's App Attest root. */
   rootCertificate?: string | Uint8Array;
+}
+
+/** What `ios.checkAttestation` learns about a new App Attest key. */
+export interface IosAttestationContext {
+  /** `<teamId>.<bundleId>` */
+  appId: string;
+  /** The key identifier, base64 as the app sent it. */
+  keyId: string;
+  /** The attested key, SubjectPublicKeyInfo DER. */
+  publicKey: Uint8Array;
+  environment: 'production' | 'development';
+  /**
+   * Apple's receipt for the key (PKCS #7), which Apple's server exchanges for the fraud
+   * metric. Not covered by the attestation's signature: before relying on it, check that
+   * Apple signed it and that it names this `publicKey`, or a device could present
+   * another device's receipt.
+   */
+  receipt?: Uint8Array;
+  extensions: AuthenticatorExtensions;
 }
 
 /**
  * Android apps attest in exactly one of two ways, set by which of `playIntegrity` and
  * `keyAttestation` is configured, and refresh their tokens the same way afterwards
- * (`android/assert`, a signature by the registered device key):
+ * (`android/assert`, a signature by the registered device key). Both prove that the app
+ * holds the device key by signing the challenge with it.
  *
  * - Play Integrity (`android/play-integrity`), the standard flow: Google Play vouches
  *   for the app and the device, and the verdict is bound to the device key;
@@ -223,6 +294,16 @@ export interface PlayIntegrityConfig {
   /** Accept test responses configured in Play Console (`testingDetails.isTestingResponse`). Default false. */
   allowTestResponses?: boolean;
   /**
+   * Also require the device key to be certified by the device's secure hardware: the app
+   * generates it with the challenge as attestation challenge and sends its certificate
+   * chain (`certificateChain`). Play Integrity alone vouches for the device and the app,
+   * not for where the key lives. The chain must also report a locked, verified device
+   * and one of the configured apps and signing certificates, which a verdict relayed
+   * from another device cannot change. Unset by default; `{}` turns it on. Keys
+   * registered without a chain must attest again at their next refresh.
+   */
+  hardwareKey?: PlayIntegrityHardwareKeyConfig;
+  /**
    * How long a key registered through Play Integrity may keep refreshing tokens before
    * the app must request a new verdict. Default 7 days. Each attestation costs one
    * Play Integrity request from the app's daily quota (10,000 by default).
@@ -233,6 +314,22 @@ export interface PlayIntegrityConfig {
    * Return false, or throw, to reject with `attestation_rejected`. Runs only at attestation.
    */
   checkVerdict?: (verdict: IntegrityVerdict, context: { packageName: string }) => boolean | Promise<boolean>;
+}
+
+/** Hardware certification of the device key in the Play Integrity flow. */
+export interface PlayIntegrityHardwareKeyConfig {
+  /** Accepted verified boot states. Default `['verified']`. See `KeyAttestationConfig`. */
+  bootStates?: VerifiedBootState[];
+  /** Required with `'self-signed'` in `bootStates`. See `KeyAttestationConfig`. */
+  selfSignedBootKeys?: string[];
+  /** Only accept keys held in a StrongBox secure element. Default false. */
+  requireStrongBox?: boolean;
+  /** Only accept attestation keys from Remote Key Provisioning; see `KeyAttestationConfig`. Default false. */
+  requireRemoteProvisioning?: boolean;
+  /** Google's attestation certificate status list; `false` to skip. See `KeyAttestationConfig`. */
+  revocationList?: false | { fetch?: typeof fetch; url?: string };
+  /** Trust anchor override (PEM or DER) for tests. Defaults to Google's hardware attestation roots. */
+  rootCertificates?: Array<string | Uint8Array>;
 }
 
 /** What `checkAttestation` learns about an attestation besides its key description. */

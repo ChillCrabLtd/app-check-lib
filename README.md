@@ -33,7 +33,7 @@ npm run example:backend
 The backend has two parts and works with any framework:
 
 - `POST /app-check/<route>` → `appCheck.handle(route, body)`
-- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, method, path, body })`; on failure → `appCheck.errorResult(error)`
+- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, host, method, path, body })`; on failure → `appCheck.errorResult(error)`
 
 With standard `Request`/`Response`: `appCheck.fetch(request, { basePath })` and `appCheck.verifyRequest(request)`.
 
@@ -59,8 +59,10 @@ const appCheck = createAppCheck({
 - `android.playIntegrity` needs exactly one way to decode tokens:
   - `responseKeys`: decoded locally, classic requests (the Android client's default). Get the keys from Play Console → App integrity → Response encryption.
   - `googleApi`: decoded by Google, classic and standard requests. Needs a service account in the linked Cloud project.
+- `android.playIntegrity.hardwareKey: {}`: also require the device key's certificate chain, proving the key is held by the secure hardware. The client uses `attestKey = true`.
 - `android.keyAttestation`: hardware key attestation, verified offline against Google's attestation roots, without quota or Google Play. The client uses `Attestation.KeyAttestation`.
 - Android takes exactly one of the two, so a device cannot pick the easier one. Switching sends registered devices back to attest through the new flow.
+- `tokenKeys`: sign tokens with ES256 instead of HS256, so services that only verify tokens hold a public key and cannot issue them.
 
 ## Testing before release
 
@@ -78,7 +80,8 @@ TestFlight and Play internal testing work with the production configuration; on 
 - [ ] No `allowDevelopment`, `debugTokens`, debug digests, `UNRECOGNIZED_VERSION` or `allowTestResponses`.
 - [ ] With several instances, a shared store instead of `MemoryStore`.
 - [ ] Rate limits per IP on `/app-check/*` and per `caller.deviceId` on the API.
-- [ ] Idempotency keys on non-idempotent operations (a signed request can be replayed within `proofMaxAgeSeconds`).
+- [ ] `oneTimeProofs` (with a shared store), or idempotency keys on non-idempotent operations: otherwise a captured request can be replayed within `proofMaxAgeSeconds`.
+- [ ] `proofHosts` behind a proxy that rewrites `Host`, and on every service when several verify tokens (with `tokenKeys`).
 - [ ] `onEvent` logs rejections; `exposeErrorDetails` is off.
 - [ ] Daily Play Integrity attestations stay within the app's quota.
 

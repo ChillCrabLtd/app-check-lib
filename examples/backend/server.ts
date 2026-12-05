@@ -58,6 +58,9 @@ const appCheck = createAppCheck({
   store: new MemoryStore(),
   ios,
   android,
+  // Public host names of the API, which request proofs are signed for. Needed behind a
+  // proxy that rewrites Host; without it, the Host header must reach this process unchanged.
+  proofHosts: env.APP_CHECK_PROOF_HOSTS ? list(env.APP_CHECK_PROOF_HOSTS) : undefined,
   // Simulators, emulators and CI. Development servers only.
   debugTokens: production ? undefined : list(env.APP_CHECK_DEBUG_TOKENS),
   onEvent: (event) => {

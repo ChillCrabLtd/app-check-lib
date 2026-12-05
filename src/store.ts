@@ -1,13 +1,20 @@
 /**
- * Key-value storage for device keys (plus, when enabled, used challenges and the
- * shared copy of the Android attestation status list). Values are JSON strings.
+ * Key-value storage for device keys, used challenges, the shared copy of the Android
+ * attestation status list and, with `oneTimeProofs`, used proof nonces. Values are strings.
  *
- * Only token exchanges touch the store; verifying a token on an API request never does.
+ * Verifying a token never touches the store; verifying a proof only does with `oneTimeProofs`.
  */
 export interface AppCheckStore {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
   delete(key: string): Promise<void>;
+  /**
+   * Optional: stores the value only if the key is absent (or expired) and says whether it
+   * did, in one atomic step, like Redis `SET key value NX EX ttl`. With it, a challenge or
+   * proof nonce cannot be used twice even by concurrent requests; without it the library
+   * falls back to `get` then `put`, which leaves a short race between instances.
+   */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
 }
 
 /**
@@ -31,16 +38,27 @@ export class MemoryStore implements AppCheckStore {
   }
 
   async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
-    const ttl = options?.ttlSeconds;
-    this.entries.set(key, { value, expiresAt: ttl === undefined ? Infinity : this.now() + ttl * 1000 });
+    this.set(key, value, options?.ttlSeconds);
+  }
+
+  async delete(key: string): Promise<void> {
+    this.entries.delete(key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    // No await between the check and the write, so concurrent calls cannot both succeed.
+    const entry = this.entries.get(key);
+    if (entry && entry.expiresAt > this.now()) return false;
+    this.set(key, value, options?.ttlSeconds);
+    return true;
+  }
+
+  private set(key: string, value: string, ttlSeconds: number | undefined): void {
+    this.entries.set(key, { value, expiresAt: ttlSeconds === undefined ? Infinity : this.now() + ttlSeconds * 1000 });
     // Entries nobody reads again would otherwise stay forever.
     if (++this.writes % 1024 === 0) {
       const now = this.now();
       for (const [name, entry] of this.entries) if (entry.expiresAt <= now) this.entries.delete(name);
     }
-  }
-
-  async delete(key: string): Promise<void> {
-    this.entries.delete(key);
   }
 }

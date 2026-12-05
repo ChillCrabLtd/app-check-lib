@@ -18,6 +18,7 @@ import {
   createFakePlayIntegrity,
   makeProof,
   type FakeDeviceKey,
+  type FakeKeyOptions,
   type FakeKeystore,
   type FakePlayIntegrity,
 } from './helpers';
@@ -48,6 +49,8 @@ function build(
     exposeErrorDetails: true,
     now: () => clock,
     onEvent: (event) => void events.push(event),
+    // Most tests send variations of one attestation; challenge reuse is covered on its own.
+    oneTimeChallenges: false,
     ...rest,
     android: {
       packageName: PACKAGE,
@@ -122,7 +125,7 @@ describe('Play Integrity, decoded locally', () => {
 
     const token = await service.verifyToken(exchange.token);
     expect(token).toMatchObject({ platform: 'android', appId: PACKAGE, deviceId: `android:${exchange.keyId}`, debug: false });
-    const request = { method: 'POST', path: '/api/orders', body: '{"item":1}' };
+    const request = { host: 'api.example.com', method: 'POST', path: '/api/orders', body: '{"item":1}' };
     await service.verifyProof(token, { proof: await makeProof(key.sign, request), ...request, body: utf8(request.body) });
     // Another key cannot sign for this token.
     const other = await createDeviceKey();
@@ -136,6 +139,13 @@ describe('Play Integrity, decoded locally', () => {
       ['android/play-integrity', true],
       ['android/assert', true],
     ]);
+  });
+
+  it('uses each challenge once by default', async () => {
+    const service = build({}, { oneTimeChallenges: undefined });
+    const { input, result } = await attest(service);
+    await expect(result).resolves.toBeDefined();
+    await expect(service.attestAndroidPlayIntegrity(input)).rejects.toMatchObject({ code: 'invalid_challenge' });
   });
 
   it('works through the HTTP routes', async () => {
@@ -303,6 +313,222 @@ describe('Play Integrity, decoded locally', () => {
   });
 });
 
+describe('Play Integrity with hardwareKey', () => {
+  const hardwareKey = (options: NonNullable<PlayIntegrityConfig['hardwareKey']> = {}) => ({
+    hardwareKey: { rootCertificates: [keystore.rootPem], revocationList: false as const, ...options },
+  });
+
+  /** The reference client with `attestKey`: the device key is generated with the challenge as attestation challenge. */
+  async function attestWithChain(service: AppCheck, keyOptions: Partial<FakeKeyOptions> = {}, from: FakeKeystore = keystore) {
+    const { challenge } = await service.createChallenge();
+    const key = await from.createKey({ challenge, signatureDigest: DIGEST, ...keyOptions });
+    const integrityToken = await play.token(verdict(await playIntegrityRequestHash(challenge, key.spki)));
+    const input = { challenge, integrityToken, publicKey: key.publicKey, signature: await key.sign(challenge), certificateChain: key.chain };
+    return { key, challenge, input };
+  }
+
+  it('registers a key certified by the secure hardware, and refreshes it', async () => {
+    events = [];
+    const service = build(hardwareKey());
+    const { key, input } = await attestWithChain(service);
+    const exchange = await service.attestAndroidPlayIntegrity(input);
+    expect(exchange.keyId).toBe(base64UrlEncode(createHash('sha256').update(key.spki).digest()));
+    await expect(refresh(service, key, exchange.keyId!)).resolves.toBeDefined();
+    expect(await service.handle('android/play-integrity', (await attestWithChain(service)).input)).toMatchObject({ status: 200 });
+  });
+
+  it('requires the chain, for the same key, the challenge and hardware', async () => {
+    const service = build(hardwareKey());
+    const { input } = await attestWithChain(service);
+    const { certificateChain, ...withoutChain } = input;
+    await expect(service.attestAndroidPlayIntegrity(withoutChain)).rejects.toMatchObject({ code: 'invalid_request' });
+    expect(await service.handle('android/play-integrity', withoutChain)).toMatchObject({ status: 400 });
+
+    // Some other key's chain, presented with the key the verdict is bound to.
+    const other = await keystore.createKey({ challenge: input.challenge, signatureDigest: DIGEST });
+    await expect(service.attestAndroidPlayIntegrity({ ...input, certificateChain: other.chain })).rejects.toMatchObject({
+      code: 'attestation_rejected',
+      message: expect.stringContaining('different key'),
+    });
+
+    for (const [options, reason] of [
+      [{ challenge: 'another challenge' }, 'challenge does not match'],
+      [{ securityLevel: 0 }, 'not hardware-backed'],
+      [{ origin: 2 }, 'not generated in secure hardware'],
+    ] as const) {
+      const attempt = await attestWithChain(service, options);
+      await expect(service.attestAndroidPlayIntegrity(attempt.input)).rejects.toMatchObject({
+        code: 'attestation_rejected',
+        message: expect.stringContaining(reason),
+      });
+    }
+    await expect(service.attestAndroidPlayIntegrity({ ...input, certificateChain: certificateChain.slice(1) })).rejects.toMatchObject({
+      code: 'attestation_rejected',
+    });
+  });
+
+  it('can require StrongBox and Remote Key Provisioning', async () => {
+    const strongBox = build(hardwareKey({ requireStrongBox: true }));
+    await expect(strongBox.attestAndroidPlayIntegrity((await attestWithChain(strongBox)).input)).rejects.toMatchObject({
+      message: expect.stringContaining('not in StrongBox'),
+    });
+    const factory = await createFakeKeystore({ provisioning: 'factory' });
+    const rkpOnly = build({ hardwareKey: { rootCertificates: [factory.rootPem, keystore.rootPem], revocationList: false, requireRemoteProvisioning: true } });
+    await expect(rkpOnly.attestAndroidPlayIntegrity((await attestWithChain(rkpOnly, {}, factory)).input)).rejects.toMatchObject({
+      message: expect.stringContaining('only RKP'),
+    });
+    await expect(rkpOnly.attestAndroidPlayIntegrity((await attestWithChain(rkpOnly)).input)).resolves.toBeDefined();
+  });
+
+  it('uses the challenge once a chain passes, not before', async () => {
+    const service = build(hardwareKey(), { oneTimeChallenges: undefined });
+    const { key, input } = await attestWithChain(service);
+    const other = await keystore.createKey({ challenge: input.challenge, signatureDigest: DIGEST });
+    await expect(service.attestAndroidPlayIntegrity({ ...input, certificateChain: other.chain })).rejects.toMatchObject({
+      code: 'attestation_rejected',
+    });
+    await expect(service.attestAndroidPlayIntegrity(input)).resolves.toBeDefined();
+    await expect(service.attestAndroidPlayIntegrity(input)).rejects.toMatchObject({ code: 'invalid_challenge' });
+    await expect(refresh(service, key, base64UrlEncode(createHash('sha256').update(key.spki).digest()))).resolves.toBeDefined();
+  });
+
+  it('needs the status list to register a key, but not to refresh one', async () => {
+    const state = { fail: false };
+    const fetcher = (async () =>
+      state.fail
+        ? new Response('unavailable', { status: 503 })
+        : Response.json({ entries: {} }, { headers: { 'cache-control': 'public, max-age=86400' } })) as unknown as typeof fetch;
+    const store = new MemoryStore(() => clock);
+    const config = { hardwareKey: { rootCertificates: [keystore.rootPem], revocationList: { fetch: fetcher } }, reattestAfterSeconds: 30 * 86_400 };
+    const service = build(config, { store });
+    const { key, input } = await attestWithChain(service);
+    const { keyId } = await service.attestAndroidPlayIntegrity(input);
+
+    // Unreachable for four days: the old copy keeps refreshes going, and is reported after three.
+    state.fail = true;
+    const start = clock;
+    clock += 4 * 86_400_000;
+    try {
+      events = [];
+      await expect(refresh(service, key, keyId!)).resolves.toBeDefined();
+      expect(events.at(-1)).toMatchObject({ ok: true, warning: expect.stringContaining('status list') });
+      // A server that never had a copy cannot check a new chain.
+      const cold = build(config);
+      const attempt = await attestWithChain(cold);
+      expect(await cold.handle('android/play-integrity', attempt.input)).toMatchObject({ status: 503 });
+    } finally {
+      clock = start;
+    }
+  });
+
+  it('checks the device and app the chain reports, which a relayed verdict cannot change', async () => {
+    const service = build(hardwareKey(), { android: { packageName: [PACKAGE, 'com.example.app.beta'] } });
+    for (const [options, reason] of [
+      [{ bootState: 2 }, 'verified boot state is unverified'],
+      [{ deviceLocked: false }, 'bootloader is unlocked'],
+      [{ bootState: 1 }, 'verified boot state is self-signed'],
+      [{ packageName: 'com.evil.clone' }, 'different package'],
+      [{ signatureDigest: new Uint8Array(32).fill(9) }, 'not signed with an accepted certificate'],
+      // Another configured app made the key, while the verdict is about this one.
+      [{ packageName: 'com.example.app.beta' }, 'different package than the verdict'],
+    ] as const) {
+      const attempt = await attestWithChain(service, options);
+      await expect(service.attestAndroidPlayIntegrity(attempt.input)).rejects.toMatchObject({
+        code: 'attestation_rejected',
+        message: expect.stringContaining(reason),
+      });
+    }
+    const relaxed = build(hardwareKey({ bootStates: ['verified', 'unverified'] }));
+    await expect(relaxed.attestAndroidPlayIntegrity((await attestWithChain(relaxed, { bootState: 2, deviceLocked: false })).input)).resolves.toBeDefined();
+    expect(() => build(hardwareKey({ bootStates: ['self-signed'] }))).toThrow(/selfSignedBootKeys/);
+  });
+
+  it('records StrongBox keys, and holds registered keys to a policy tightened later', async () => {
+    const store = new MemoryStore(() => clock);
+    const strongBoxKeystore = await createFakeKeystore({ chainSecurityLevel: 'StrongBox' });
+    const roots = [keystore.rootPem, strongBoxKeystore.rootPem];
+    const lenient = build({ hardwareKey: { rootCertificates: roots, revocationList: false } }, { store });
+    const inStrongBox = await attestWithChain(lenient, { securityLevel: 2 }, strongBoxKeystore);
+    const strongBoxId = (await lenient.attestAndroidPlayIntegrity(inStrongBox.input)).keyId!;
+    expect(JSON.parse((await store.get(`android:${strongBoxId}`))!)).toMatchObject({ m: 'pi', hw: 1, sb: 1, rkp: 1, boot: 'verified' });
+    const inTee = await attestWithChain(lenient);
+    const teeId = (await lenient.attestAndroidPlayIntegrity(inTee.input)).keyId!;
+    expect(JSON.parse((await store.get(`android:${teeId}`))!)).not.toHaveProperty('sb');
+    // A TEE key whose description claims StrongBox, under a chain that says TEE.
+    const claim = await attestWithChain(lenient, { securityLevel: 2 });
+    await expect(lenient.attestAndroidPlayIntegrity(claim.input)).rejects.toMatchObject({ message: expect.stringContaining('not backed') });
+
+    const strict = build({ hardwareKey: { rootCertificates: roots, revocationList: false, requireStrongBox: true } }, { store });
+    await expect(refresh(strict, inStrongBox.key, strongBoxId)).resolves.toBeDefined();
+    await expect(refresh(strict, inTee.key, teeId)).rejects.toMatchObject({ code: 'reattestation_required', message: expect.stringContaining('StrongBox') });
+
+    const factory = await createFakeKeystore({ provisioning: 'factory' });
+    const mixed = build({ hardwareKey: { rootCertificates: [...roots, factory.rootPem], revocationList: false } }, { store });
+    const fromFactory = await attestWithChain(mixed, {}, factory);
+    const factoryId = (await mixed.attestAndroidPlayIntegrity(fromFactory.input)).keyId!;
+    const rkpOnly = build({ hardwareKey: { rootCertificates: [...roots, factory.rootPem], revocationList: false, requireRemoteProvisioning: true } }, { store });
+    await expect(refresh(rkpOnly, fromFactory.key, factoryId)).rejects.toMatchObject({ message: expect.stringContaining('Remote Key Provisioning') });
+    await expect(refresh(rkpOnly, inTee.key, teeId)).resolves.toBeDefined();
+    const verifiedOnly = build(hardwareKey({ bootStates: ['unverified'] }), { store });
+    await expect(refresh(verifiedOnly, inTee.key, teeId)).rejects.toMatchObject({ message: expect.stringContaining('boot state') });
+  });
+
+  it('ignores a chain while off, and sends keys registered without one back to attest once on', async () => {
+    const store = new MemoryStore(() => clock);
+    const before = build({}, { store });
+    const { key, input } = await attestWithChain(before);
+    const { keyId } = await before.attestAndroidPlayIntegrity({ ...input, certificateChain: ['not', 'checked'] });
+    await expect(refresh(before, key, keyId!)).resolves.toBeDefined();
+    expect(await before.handle('android/play-integrity', { ...input, certificateChain: Array(9).fill('AAAA') })).toMatchObject({ status: 400 });
+
+    const after = build(hardwareKey(), { store });
+    await expect(refresh(after, key, keyId!)).rejects.toMatchObject({
+      code: 'reattestation_required',
+      message: expect.stringContaining('certificate chain'),
+    });
+    const tighter = build(hardwareKey({ requireStrongBox: true }), { store });
+    const registered = await attestWithChain(after);
+    const second = await after.attestAndroidPlayIntegrity(registered.input);
+    await expect(refresh(tighter, registered.key, second.keyId!)).rejects.toMatchObject({
+      code: 'reattestation_required',
+      message: expect.stringContaining('StrongBox'),
+    });
+  });
+
+  it('re-checks revocations when the key refreshes', async () => {
+    const state = { entries: {} as Record<string, { status: string }>, calls: 0 };
+    const fetcher = (async () => {
+      state.calls++;
+      return Response.json({ entries: state.entries }, { headers: { 'cache-control': 'public, max-age=86400' } });
+    }) as unknown as typeof fetch;
+    const service = build({ hardwareKey: { rootCertificates: [keystore.rootPem], revocationList: { fetch: fetcher } }, reattestAfterSeconds: 30 * 86_400 });
+    const { key, input } = await attestWithChain(service);
+    const { keyId } = await service.attestAndroidPlayIntegrity(input);
+    await expect(refresh(service, key, keyId!)).resolves.toBeDefined();
+    expect(() => build({ hardwareKey: { revocationList: null as never } })).toThrow(/revocationList must be false or an object/);
+    expect(() => build({ checkVerdict: true as never })).toThrow(/checkVerdict must be a function/);
+
+    // Google revokes the device's attestation key; the list is refreshed a day later.
+    state.entries = { a03: { status: 'REVOKED' } };
+    const start = clock;
+    clock += 86_401_000;
+    try {
+      await expect(refresh(service, key, keyId!)).rejects.toMatchObject({
+        code: 'reattestation_required',
+        message: expect.stringContaining('revoked'),
+      });
+      const blocked = await attestWithChain(service);
+      await expect(service.attestAndroidPlayIntegrity(blocked.input)).rejects.toMatchObject({
+        code: 'attestation_rejected',
+        message: expect.stringContaining('revoked'),
+      });
+    } finally {
+      clock = start;
+    }
+    expect(state.calls).toBe(2);
+  });
+});
+
 describe('Play Integrity, decoded by Google', () => {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const serviceAccount = {
@@ -440,13 +666,13 @@ describe('Choosing the Android flow', () => {
     const viaIntegrity = await integrity.result;
     const { challenge } = await hardwareServer.createChallenge();
     const hardware = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-    const viaHardware = await hardwareServer.attestAndroidKeyAttestation({ challenge, certificateChain: hardware.chain });
+    const viaHardware = await hardwareServer.attestAndroidKeyAttestation({ challenge, certificateChain: hardware.chain, signature: await hardware.sign(challenge) });
     const hardwareKey = { sign: hardware.sign } as FakeDeviceKey;
 
     // Each server takes its own flow only, so a device cannot pick the easier one.
     const next = await integrityServer.createChallenge();
     await expect(
-      integrityServer.attestAndroidKeyAttestation({ challenge: next.challenge, certificateChain: hardware.chain }),
+      integrityServer.attestAndroidKeyAttestation({ challenge: next.challenge, certificateChain: hardware.chain, signature: await hardware.sign(next.challenge) }),
     ).rejects.toMatchObject({ code: 'platform_not_configured' });
     await expect((await attest(hardwareServer)).result).rejects.toMatchObject({ code: 'platform_not_configured' });
 

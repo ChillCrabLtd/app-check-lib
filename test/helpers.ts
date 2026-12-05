@@ -319,6 +319,9 @@ export function encodeKeyDescription(options: FakeKeyOptions): Uint8Array {
 }
 
 export interface FakeKeystoreKey {
+  /** The attested key's SubjectPublicKeyInfo, and the same in base64 (`publicKey.encoded`). */
+  spki: Uint8Array;
+  publicKey: string;
   /** What `KeyStore.getCertificateChain()` returns: leaf first, base64 DER, root last. */
   chain: string[];
   /** Hex serial numbers of the non-root certificates. */
@@ -428,7 +431,10 @@ export async function createFakeKeystore(
         extensions: [new x509.Extension(KEY_DESCRIPTION_OID, false, encodeKeyDescription(keyOptions) as Uint8Array<ArrayBuffer>)],
       });
       const chain = [base64Encode(new Uint8Array(leaf.rawData)), ...upper];
+      const spki = new Uint8Array(await crypto.subtle.exportKey('spki', keys.publicKey));
       return {
+        spki,
+        publicKey: base64Encode(spki),
         chain,
         serials: [leafSerial, '0a03', ...googleCas.map((certificate) => certificate.serialNumber)],
         sign: async (message) => base64Encode(ecdsaRawToDer(await signP256(keys.privateKey, utf8(message)))),
@@ -452,15 +458,20 @@ export async function createFakeKeystore(
   };
 }
 
+/** The host test requests go to, unless they name another. */
+export const PROOF_HOST = 'api.example.com';
+
 /** Builds the `X-App-Check-Proof` header the way a client would. */
 export async function makeProof(
   sign: (message: string) => Promise<string>,
-  request: { method: string; path: string; body?: string; timestamp?: number },
+  request: { method: string; path: string; body?: string; timestamp?: number; host?: string; nonce?: string },
 ): Promise<string> {
   const timestamp = request.timestamp ?? Math.floor(Date.now() / 1000);
+  const nonce = request.nonce ?? base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
   const digest = base64UrlEncode(await sha256(utf8(request.body ?? '')));
-  const message = `app-check-proof:v1\n${request.method.toUpperCase()}\n${request.path}\n${timestamp}\n${digest}`;
-  return `${timestamp}.${digest}.${await sign(message)}`;
+  const host = request.host ?? PROOF_HOST;
+  const message = `app-check-proof:v1\n${host}\n${request.method.toUpperCase()}\n${request.path}\n${timestamp}\n${nonce}\n${digest}`;
+  return `${timestamp}.${nonce}.${digest}.${await sign(message)}`;
 }
 
 // ------------------------------------------------------- fake Play Integrity

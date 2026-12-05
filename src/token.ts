@@ -1,6 +1,6 @@
 import { AppCheckError } from './errors';
+import type { TokenKeys } from './token-keys';
 import { base64UrlDecodeStrict, base64UrlEncode, utf8, utf8Decode } from './util/bytes';
-import type { HmacKeyRing } from './util/crypto';
 
 export type Platform = 'ios' | 'android';
 
@@ -48,13 +48,12 @@ interface JwtPayload {
   exp: number;
 }
 
-const HEADER = base64UrlEncode(utf8('{"alg":"HS256","typ":"JWT"}'));
 const MAX_TOKEN_LENGTH = 1024;
 
-/** Issues and verifies the HS256 JWTs that stand in for an attestation on every API request. */
+/** Issues and verifies the JWTs (HS256 or ES256) that stand in for an attestation on every API request. */
 export class TokenService {
   constructor(
-    private readonly keys: HmacKeyRing,
+    private readonly keys: TokenKeys,
     private readonly issuer: string,
     private readonly ttlSeconds: number,
     private readonly clockSkewSeconds: number,
@@ -75,18 +74,18 @@ export class TokenService {
       iat: nowSeconds,
       exp: expiresAt,
     };
-    const signingInput = `${HEADER}.${base64UrlEncode(utf8(JSON.stringify(payload)))}`;
+    const signingInput = `${await this.keys.header()}.${base64UrlEncode(utf8(JSON.stringify(payload)))}`;
     const signature = await this.keys.sign(utf8(signingInput));
     return { token: `${signingInput}.${base64UrlEncode(signature)}`, expiresAt };
   }
 
-  /** Pure computation: one HMAC, no I/O. */
+  /** Pure computation: one signature check, no I/O. */
   async verify(token: string | null | undefined, nowSeconds: number): Promise<VerifiedAppToken> {
     if (!token) throw new AppCheckError('token_missing');
     const parts = token.length <= MAX_TOKEN_LENGTH ? token.split('.') : [];
     if (parts.length !== 3) throw new AppCheckError('token_invalid', 'token is malformed');
 
-    let header: { alg?: unknown };
+    let header: Record<string, unknown>;
     let payload: Partial<JwtPayload>;
     let signature: Uint8Array;
     try {
@@ -99,10 +98,10 @@ export class TokenService {
       throw new AppCheckError('token_invalid', 'token is malformed');
     }
     // Pin the algorithm: the header is attacker-controlled until the signature checks out.
-    if (header === null || typeof header !== 'object' || header.alg !== 'HS256') {
+    if (header === null || typeof header !== 'object' || header.alg !== this.keys.algorithm) {
       throw new AppCheckError('token_invalid', 'unexpected token algorithm');
     }
-    if (!(await this.keys.verify(signature, utf8(`${parts[0]}.${parts[1]}`)))) {
+    if (!(await this.keys.verify(header, signature, utf8(`${parts[0]}.${parts[1]}`)))) {
       throw new AppCheckError('token_invalid', 'token signature is invalid');
     }
 

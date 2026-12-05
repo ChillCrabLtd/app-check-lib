@@ -86,7 +86,7 @@ describe('Web-standard handlers', () => {
       ['/app-check/ios/attest', json({ keyId: 'A'.repeat(43), challenge: 'bogus', attestation: 'AAAA' }), 400, 'invalid_challenge'],
       ['/app-check/ios/attest', json({ keyId: 'A'.repeat(43), challenge, attestation: 'AAAA' }), 403, 'attestation_rejected'],
       ['/app-check/ios/assert', json({ keyId: 'A'.repeat(43), challenge, assertion: 'AAAA' }), 401, 'unknown_key'],
-      ['/app-check/android/key-attestation', json({ challenge, certificateChain: ['AAAA', 'AAAA'] }), 404, 'platform_not_configured'],
+      ['/app-check/android/key-attestation', json({ challenge, certificateChain: ['AAAA', 'AAAA'], signature: 'AAAA' }), 404, 'platform_not_configured'],
       [
         '/app-check/android/play-integrity',
         json({ challenge, integrityToken: 'a.b.c.d.e', publicKey: 'AAAA', signature: 'AAAA' }),

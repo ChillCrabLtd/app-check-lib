@@ -1,13 +1,18 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   MemoryStore,
+  canonicalProofHost,
   createAppCheck,
   createProofMessage,
   proofBodyDigest,
   type AppCheck,
+  type AppCheckConfig,
+  type AppCheckStore,
 } from '../src/index';
 import { utf8 } from '../src/util/bytes';
+import { sha256 } from '../src/util/crypto';
 import {
+  PROOF_HOST,
   createFakeApple,
   createFakeKeystore,
   makeProof,
@@ -22,6 +27,7 @@ const DIGEST = new Uint8Array(32).fill(7);
 
 let clock = Date.now();
 let service: AppCheck;
+let config: AppCheckConfig;
 let ios: { device: FakeIosDevice; token: string };
 let otherIos: { device: FakeIosDevice; token: string };
 let android: { key: FakeKeystoreKey; token: string };
@@ -29,9 +35,9 @@ let android: { key: FakeKeystoreKey; token: string };
 beforeAll(async () => {
   const apple = await createFakeApple();
   const keystore = await createFakeKeystore();
-  service = createAppCheck({
+  config = {
     secret: SECRET,
-    store: new MemoryStore(),
+    store: new MemoryStore(() => clock),
     ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app', rootCertificate: apple.rootPem },
     android: {
       packageName: PACKAGE,
@@ -39,7 +45,8 @@ beforeAll(async () => {
       keyAttestation: { rootCertificates: [keystore.rootPem], revocationList: false },
     },
     now: () => clock,
-  });
+  };
+  service = createAppCheck(config);
 
   const attestIos = async () => {
     const device = await apple.createDevice(APP_ID);
@@ -52,11 +59,11 @@ beforeAll(async () => {
 
   const { challenge } = await service.createChallenge();
   const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
-  android = { key, token: (await service.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain })).token };
+  android = { key, token: (await service.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).token };
 });
 
-const request = { method: 'POST', path: '/api/orders?page=2', body: '{"item":42}' };
-const target = { method: request.method, path: request.path };
+const request = { host: PROOF_HOST, method: 'POST', path: '/api/orders?page=2', body: '{"item":42}' };
+const target = { host: request.host, method: request.method, path: request.path };
 
 describe('request proofs', () => {
   it('accept a request signed by the token\'s App Attest key', async () => {
@@ -85,11 +92,14 @@ describe('request proofs', () => {
     await expect(service.verifyProof(stolenAndroid, { proof: thiefProof, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
   });
 
-  it('bind the method, path, query and body', async () => {
+  it('bind the host, method, path, query and body', async () => {
     const token = await service.verifyToken(android.token);
     const proof = await makeProof(android.key.sign, request);
     const body = utf8(request.body);
     const variants = [
+      { ...request, host: 'payments.example.com', body },
+      { ...request, host: `${PROOF_HOST}:8443`, body },
+      { ...request, host: '', body },
       { ...request, method: 'PUT', body },
       { ...request, path: '/api/orders?page=3', body },
       { ...request, path: '/api/refunds?page=2', body },
@@ -100,12 +110,14 @@ describe('request proofs', () => {
       await expect(service.verifyProof(token, { proof, ...variant })).rejects.toMatchObject({ code: 'proof_invalid' });
     }
     // A caller that opts out of the body comparison still gets the signed digest checked for integrity.
-    await expect(service.verifyProof(token, { proof, method: request.method, path: request.path })).resolves.toBeUndefined();
-    const [timestamp, , signature] = proof.split('.');
-    const swapped = `${timestamp}.${await proofBodyDigest(utf8('{"item":43}'))}.${signature}`;
-    await expect(service.verifyProof(token, { proof: swapped, method: request.method, path: request.path })).rejects.toMatchObject({
-      code: 'proof_invalid',
-    });
+    await expect(service.verifyProof(token, { proof, ...target })).resolves.toBeUndefined();
+    // The host is compared in canonical form: case, a trailing dot and the default port do not matter.
+    await expect(service.verifyProof(token, { proof, ...target, host: 'API.Example.com.:443' })).resolves.toBeUndefined();
+    const [timestamp, nonce, , signature] = proof.split('.');
+    const swapped = `${timestamp}.${nonce}.${await proofBodyDigest(utf8('{"item":43}'))}.${signature}`;
+    await expect(service.verifyProof(token, { proof: swapped, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
+    const renonced = `${timestamp}.${'B'.repeat(22)}.${proof.split('.')[2]}.${signature}`;
+    await expect(service.verifyProof(token, { proof: renonced, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
   });
 
   it('only reads the body after the signature checks out', async () => {
@@ -115,7 +127,8 @@ describe('request proofs', () => {
       reads++;
       return utf8(request.body);
     };
-    await expect(service.verifyProof(token, { proof: `${Math.floor(clock / 1000)}.AAAA.AAAA`, ...request, body })).rejects.toMatchObject({
+    const unsigned = `${Math.floor(clock / 1000)}.${'A'.repeat(22)}.AAAA.AAAA`;
+    await expect(service.verifyProof(token, { proof: unsigned, ...request, body })).rejects.toMatchObject({
       code: 'proof_invalid',
     });
     expect(reads).toBe(0);
@@ -126,8 +139,9 @@ describe('request proofs', () => {
   it('expire', async () => {
     const token = await service.verifyToken(android.token);
     const now = Math.floor(clock / 1000);
-    const input = { method: 'GET', path: '/api/me' };
-    for (const [offset, ok] of [[-299, true], [299, true], [-301, false], [301, false]] as const) {
+    const input = { host: PROOF_HOST, method: 'GET', path: '/api/me' };
+    // Default proofMaxAgeSeconds: 60.
+    for (const [offset, ok] of [[-59, true], [60, true], [-61, false], [61, false], [-299, false]] as const) {
       const proof = await makeProof(android.key.sign, { ...input, timestamp: now + offset });
       const result = service.verifyProof(token, { proof, ...input, body: null });
       if (ok) await expect(result).resolves.toBeUndefined();
@@ -137,13 +151,134 @@ describe('request proofs', () => {
 
   it('reject malformed proofs', async () => {
     const token = await service.verifyToken(android.token);
-    for (const proof of ['garbage', 'a.b.c', `${Math.floor(clock / 1000)}.x.!!!`, `${'9'.repeat(40)}.a.b`, 'x'.repeat(5000)]) {
+    const now = Math.floor(clock / 1000);
+    const nonce = 'A'.repeat(22);
+    for (const proof of [
+      'garbage',
+      'a.b.c.d',
+      `${now}.x.!!!`, // three parts, without a nonce
+      `${now}.short.AAAA.AAAA`,
+      `${now}.${'A'.repeat(65)}.AAAA.AAAA`,
+      `${now}.${nonce}.x.!!!`,
+      `${'9'.repeat(40)}.${nonce}.a.b`,
+      'x'.repeat(5000),
+    ]) {
       await expect(service.verifyProof(token, { proof, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
     }
   });
 
-  it('use the documented message format', () => {
-    expect(createProofMessage('post', '/api/x?y=1', 1700000000, 'digest')).toBe('app-check-proof:v1\nPOST\n/api/x?y=1\n1700000000\ndigest');
+  it('use the documented message format', async () => {
+    // The same vector is in the comments of the Swift and Kotlin clients: a port must produce it exactly.
+    const message = createProofMessage({
+      host: 'API.Example.com:443',
+      method: 'post',
+      path: '/api/orders?page=2',
+      timestamp: 1700000000,
+      nonce: 'AAECAwQFBgcICQoLDA0ODw',
+      bodyDigest: 'vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=',
+    });
+    expect(message).toBe(
+      'app-check-proof:v1\napi.example.com\nPOST\n/api/orders?page=2\n1700000000\nAAECAwQFBgcICQoLDA0ODw\nvHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=',
+    );
+    expect(Buffer.from(await sha256(utf8(message))).toString('hex')).toBe(
+      '439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2',
+    );
+    expect(Buffer.from(await sha256(utf8(request.body))).toString('base64')).toBe('vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=');
+  });
+
+  it('canonicalise hosts', () => {
+    expect(canonicalProofHost('API.Example.COM')).toBe('api.example.com');
+    expect(canonicalProofHost('api.example.com:443')).toBe('api.example.com');
+    expect(canonicalProofHost('api.example.com:80')).toBe('api.example.com');
+    expect(canonicalProofHost('api.example.com.')).toBe('api.example.com');
+    expect(canonicalProofHost('api.example.com:8443')).toBe('api.example.com:8443');
+    expect(canonicalProofHost('[::1]:3000')).toBe('[::1]:3000');
+    expect(canonicalProofHost('[::1]:443')).toBe('[::1]');
+  });
+
+  it('only accept the hosts in proofHosts when set', async () => {
+    const strict = createAppCheck({ ...config, proofHosts: ['API.example.com', 'api.example.com:8443'] });
+    const token = await strict.verifyToken(android.token);
+    for (const host of [PROOF_HOST, 'api.example.com:8443']) {
+      const proof = await makeProof(android.key.sign, { ...request, host });
+      await expect(strict.verifyProof(token, { proof, ...target, host })).resolves.toBeUndefined();
+    }
+    // Signed for another service that shares the token keys, and replayed here with its Host header.
+    const foreign = await makeProof(android.key.sign, { ...request, host: 'payments.example.com' });
+    await expect(strict.verifyProof(token, { proof: foreign, ...target, host: 'payments.example.com' })).rejects.toMatchObject({
+      code: 'proof_invalid',
+    });
+    // Behind a proxy that rewrites Host, or with no host at all: the list is what counts.
+    const proof = await makeProof(android.key.sign, request);
+    await expect(strict.verifyProof(token, { proof, ...target, host: 'backend:3000' })).resolves.toBeUndefined();
+    await expect(strict.verifyProof(token, { proof, method: target.method, path: target.path })).resolves.toBeUndefined();
+    const url = `http://backend:3000${request.path}`;
+    const proxied = () =>
+      new Request(url, { method: 'POST', headers: { 'x-app-check': android.token, 'x-app-check-proof': proof }, body: request.body });
+    await expect(strict.verifyRequest(proxied())).resolves.toBeDefined();
+    // Without the list, verifyRequest takes the original host as an option.
+    await expect(service.verifyRequest(proxied())).rejects.toMatchObject({ code: 'proof_invalid' });
+    await expect(service.verifyRequest(proxied(), { host: PROOF_HOST })).resolves.toBeDefined();
+    await expect(service.verifyProof(token, { proof, method: target.method, path: target.path })).rejects.toMatchObject({
+      code: 'proof_invalid',
+      message: expect.stringContaining('host is missing'),
+    });
+    for (const proofHosts of [[], [''], ['api.example.com/path'], ['*.example.com'], ['x:abc'], [123], [null], 'api.example.com']) {
+      expect(() => createAppCheck({ ...config, proofHosts: proofHosts as string[] })).toThrow(/proofHosts/);
+    }
+  });
+
+  it('refuse a replayed proof with oneTimeProofs', async () => {
+    const once = createAppCheck({ ...config, store: new MemoryStore(() => clock), oneTimeProofs: true });
+    const token = await once.verifyToken(android.token);
+    const proof = await makeProof(android.key.sign, request);
+    const input = { proof, ...request, body: utf8(request.body) };
+    await expect(once.verifyProof(token, input)).resolves.toBeUndefined();
+    await expect(once.verifyProof(token, input)).rejects.toMatchObject({ code: 'proof_invalid', message: expect.stringContaining('already used') });
+    // Concurrent copies: exactly one gets through.
+    const copy = { ...input, proof: await makeProof(android.key.sign, request) };
+    const results = await Promise.allSettled([once.verifyProof(token, copy), once.verifyProof(token, copy), once.verifyProof(token, copy)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    // A proof that fails for another reason does not use up its nonce.
+    const fresh = await makeProof(android.key.sign, request);
+    await expect(once.verifyProof(token, { ...input, proof: fresh, body: utf8('{}') })).rejects.toMatchObject({ code: 'proof_invalid' });
+    await expect(once.verifyProof(token, { ...input, proof: fresh })).resolves.toBeUndefined();
+    // Nonces are per device: another device may happen to pick the same one.
+    const iosToken = await once.verifyToken(ios.token);
+    const nonce = proof.split('.')[1];
+    const iosProof = await makeProof((message) => ios.device.assert(message), { ...request, nonce });
+    await expect(once.verifyProof(iosToken, { ...input, proof: iosProof })).resolves.toBeUndefined();
+    // Without a store there is nowhere to remember nonces, and without an atomic add
+    // concurrent copies would all get through.
+    expect(() => createAppCheck({ secret: SECRET, oneTimeProofs: true })).toThrow(/oneTimeProofs requires a store/);
+    const memory = new MemoryStore();
+    const plain: AppCheckStore = {
+      get: (key) => memory.get(key),
+      put: (key, value, options) => memory.put(key, value, options),
+      delete: (key) => memory.delete(key),
+    };
+    expect(() => createAppCheck({ ...config, store: plain, oneTimeProofs: true })).toThrow(/implements add/);
+  });
+
+  it('remember a nonce for as long as its proof could be accepted', async () => {
+    const start = clock;
+    try {
+      const once = createAppCheck({ ...config, store: new MemoryStore(() => clock), oneTimeProofs: true, clockSkewSeconds: 0 });
+      const token = await once.verifyToken(android.token);
+      const now = Math.floor(clock / 1000);
+      // Stamped at the far edge of the window, so it stays acceptable for 2 × 60 s.
+      const proof = await makeProof(android.key.sign, { ...request, timestamp: now + 60 });
+      const input = { proof, ...request, body: utf8(request.body) };
+      await once.verifyProof(token, input);
+      for (const seconds of [60, 119, 120]) {
+        clock = (now + seconds) * 1000;
+        await expect(once.verifyProof(token, input), `after ${seconds}s`).rejects.toMatchObject({ message: expect.stringContaining('already used') });
+      }
+      clock = (now + 121) * 1000;
+      await expect(once.verifyProof(token, input)).rejects.toMatchObject({ message: expect.stringContaining('window') });
+    } finally {
+      clock = start;
+    }
   });
 
   it('keep working after the token is refreshed', async () => {
@@ -183,12 +318,17 @@ describe('proofs over HTTP', () => {
   it('verifyRequest() rejects missing, foreign and mismatched proofs', async () => {
     const url = `https://api.example.com${request.path}`;
     const proof = await makeProof(android.key.sign, request);
-    const send = (token: string, body: string, withProof = true) =>
-      service.verifyRequest(new Request(url, { method: 'POST', headers: headers(token, withProof ? proof : undefined), body }));
+    const send = (token: string, body: string, withProof = true, to = url) =>
+      service.verifyRequest(new Request(to, { method: 'POST', headers: headers(token, withProof ? proof : undefined), body }));
 
     await expect(send(android.token, request.body, false)).rejects.toMatchObject({ code: 'proof_missing', status: 401 });
     await expect(send(android.token, '{"item":43}')).rejects.toMatchObject({ code: 'proof_invalid' });
     await expect(send(ios.token, request.body)).rejects.toMatchObject({ code: 'proof_invalid' });
+    // The same request sent on to another service.
+    await expect(send(android.token, request.body, true, `https://payments.example.com${request.path}`)).rejects.toMatchObject({
+      code: 'proof_invalid',
+    });
+    await expect(send(android.token, request.body, true, `https://API.example.com:443${request.path}`)).resolves.toBeDefined();
   });
 
   it('can skip the body comparison for streamed uploads', async () => {

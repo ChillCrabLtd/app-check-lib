@@ -8,7 +8,9 @@
 //   var request = URLRequest(url: URL(string: "https://api.example.com/api/orders?page=2")!)
 //   request = try await appCheck.authorized(request)   // adds X-App-Check and X-App-Check-Proof
 //   let (data, response) = try await URLSession.shared.data(for: request)
-//   // On a 401 whose error code starts with "token_": call invalidateToken(), authorize again, retry once.
+//   // On a 401 whose error code starts with "token_", or is "proof_invalid" (the device clock may have
+//   // jumped since the last refresh): call invalidateToken(), authorize again, retry once.
+//   // Authorize each attempt anew: with `oneTimeProofs`, a resent proof is refused.
 //
 // Simulator and CI cannot attest. Give debug builds a debug token that the
 // development server lists in `debugTokens`, and never ship one in a release build:
@@ -33,6 +35,8 @@ public struct AppCheckServerError: Error, Sendable {
 public enum AppCheckClientError: Error, Sendable {
   /// App Attest is not available here (Simulator, some app extensions, very old devices).
   case unsupportedDevice
+  /// A request to authorize has no absolute URL with a host.
+  case invalidURL
   case invalidResponse
 }
 
@@ -117,28 +121,61 @@ public actor AppCheckClient {
   }
 
   /// The headers to send with one API request: the token, plus a signature by the
-  /// device key over the method, path, time and body when the server requires proofs.
-  /// - Parameter pathAndQuery: exactly what goes on the wire, percent-encoded, e.g. `/api/orders?page=2`.
-  public func headers(method: String, pathAndQuery: String, body: Data? = nil) async throws -> [String: String] {
+  /// device key over the host, method, path, time, a nonce and the body when the server
+  /// requires proofs. `authorized(_:)` fills in the arguments from a `URLRequest`.
+  /// - Parameters:
+  ///   - host: the host the request goes to, with the port unless it is 80 or 443, e.g. `api.example.com`.
+  ///   - pathAndQuery: exactly what goes on the wire, percent-encoded, e.g. `/api/orders?page=2`.
+  public func headers(host: String, method: String, pathAndQuery: String, body: Data? = nil) async throws -> [String: String] {
     let (token, boundKeyId) = try await currentTokenAndKey()
     guard case .appAttest = provider, let keyId = boundKeyId else {
       return ["X-App-Check": token] // debug tokens are not bound to a device key
     }
     let timestamp = Int(serverNow())
+    let nonce = Self.base64URL(Data((0..<16).map { _ in UInt8.random(in: .min ... .max) }))
     let digest = Data(SHA256.hash(data: body ?? Data())).base64EncodedString()
-    let message = "app-check-proof:v1\n\(method.uppercased())\n\(pathAndQuery)\n\(timestamp)\n\(digest)"
+    let message = Self.proofMessage(
+      host: host, method: method, pathAndQuery: pathAndQuery, timestamp: timestamp, nonce: nonce, bodyDigest: digest
+    )
     let assertion = try await service.generateAssertion(keyId, clientDataHash: Self.sha256(message))
     return [
       "X-App-Check": token,
-      "X-App-Check-Proof": "\(timestamp).\(digest).\(assertion.base64EncodedString())",
+      "X-App-Check-Proof": "\(timestamp).\(nonce).\(digest).\(assertion.base64EncodedString())",
     ]
+  }
+
+  /// What a request proof signs, as the server's `createProofMessage` builds it. Test vector:
+  /// host `API.Example.com:443`, method `post`, path `/api/orders?page=2`, timestamp
+  /// 1700000000, nonce `AAECAwQFBgcICQoLDA0ODw`, body `{"item":42}` (digest
+  /// `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`) give a message whose SHA-256 is
+  /// `439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2`.
+  static func proofMessage(
+    host: String, method: String, pathAndQuery: String, timestamp: Int, nonce: String, bodyDigest: String
+  ) -> String {
+    [
+      "app-check-proof:v1", canonicalHost(host), method.uppercased(), pathAndQuery, String(timestamp), nonce, bodyDigest,
+    ].joined(separator: "\n")
+  }
+
+  /// Lower case, no trailing dot, no port when it is 80 or 443: the form the server compares.
+  static func canonicalHost(_ host: String) -> String {
+    var name = host.lowercased()
+    var port: Substring?
+    if let colon = name.lastIndex(of: ":"), !name[colon...].contains("]") {
+      port = name[name.index(after: colon)...]
+      name = String(name[..<colon])
+    }
+    if name.hasSuffix(".") { name.removeLast() }
+    guard let port, !port.isEmpty, port != "80", port != "443" else { return name }
+    return "\(name):\(port)"
   }
 
   /// Returns `request` with the app check headers added. Set the body before calling this.
   /// The URL may be rewritten to the percent-encoding the server sees, so send the returned request.
   public func authorized(_ request: URLRequest) async throws -> URLRequest {
-    guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
-      throw AppCheckClientError.invalidResponse
+    // Without `.` and `..` segments, which servers remove before comparing paths.
+    guard let url = request.url?.standardized, var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+      throw AppCheckClientError.invalidURL
     }
     // Servers read the path through WHATWG `URL`, which encodes `'` in a query and
     // Foundation does not: encode it here so the signed path is the one received.
@@ -147,9 +184,16 @@ public actor AppCheckClient {
     }
     var pathAndQuery = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
     if let query = components.percentEncodedQuery, !query.isEmpty { pathAndQuery += "?\(query)" }
+    let target = components.url ?? url
+    // `URL.host` is what goes on the wire (punycode for international names); `URLComponents.host` is not.
+    guard var host = target.host, !host.isEmpty else { throw AppCheckClientError.invalidURL }
+    if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" } // IPv6, as in a Host header
+    if let port = components.port { host += ":\(port)" }
     var signed = request
-    signed.url = components.url ?? url
-    let headers = try await headers(method: request.httpMethod ?? "GET", pathAndQuery: pathAndQuery, body: request.httpBody)
+    signed.url = target
+    let headers = try await headers(
+      host: host, method: request.httpMethod ?? "GET", pathAndQuery: pathAndQuery, body: request.httpBody
+    )
     for (name, value) in headers { signed.setValue(value, forHTTPHeaderField: name) }
     return signed
   }
@@ -220,9 +264,9 @@ public actor AppCheckClient {
 
     // A key can be attested only once, so whatever the server answers, it is no longer pending.
     defaults.removeObject(forKey: Keys.pendingKeyId)
-    // The attestation stays usable while its challenge does (5 minutes by default) and the
-    // server accepts it again, so a lost response costs a resend, not a new key and another
-    // call to Apple.
+    // A lost response costs a resend, not a new key and another call to Apple: the server
+    // accepts the attestation again while its challenge is valid (5 minutes by default) and
+    // unused, and after that the key is most likely registered (see below).
     let exchange: Exchange
     do {
       exchange = try await withRetries {
@@ -275,6 +319,13 @@ public actor AppCheckClient {
 
   private static func sha256(_ text: String) -> Data {
     Data(SHA256.hash(data: Data(text.utf8)))
+  }
+
+  private static func base64URL(_ data: Data) -> String {
+    data.base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
   }
 
   private func post<Response: Decodable>(_ route: String, _ body: [String: String]) async throws -> Response {

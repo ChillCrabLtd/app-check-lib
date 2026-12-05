@@ -1,5 +1,14 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MemoryStore, createAppCheck, type AppCheckConfig, type AppCheckEvent } from '../src/index';
+import {
+  AppCheckError,
+  MemoryStore,
+  createAppCheck,
+  type AppCheckConfig,
+  type AppCheckEvent,
+  type AppCheckStore,
+  type IosAttestationContext,
+} from '../src/index';
+import { utf8 } from '../src/util/bytes';
 import { createFakeApple, type FakeApple } from './helpers';
 
 const SECRET = 'test-secret-test-secret-test-secret-0123';
@@ -64,8 +73,86 @@ describe('iOS App Attest flow', () => {
     await expect(appCheck.assertIos({ keyId: urlSafe, challenge: next, assertion: await device.assert(next) })).resolves.toBeDefined();
   });
 
+  it('runs checkAttestation on new keys with Apple\'s receipt, where false and throwing both reject', async () => {
+    const seen: IosAttestationContext[] = [];
+    const { appCheck } = setup({}, { checkAttestation: (context) => (seen.push(context), true) });
+    const device = await apple.createDevice(APP_ID);
+    const challenge = await challengeOf(appCheck);
+    await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+    expect(seen).toEqual([
+      {
+        appId: APP_ID,
+        keyId: device.keyId,
+        publicKey: expect.any(Uint8Array),
+        environment: 'production',
+        receipt: utf8('fake-receipt'),
+        extensions: {},
+      },
+    ]);
+    // Only new keys: refreshes do not run it.
+    const next = await challengeOf(appCheck);
+    await appCheck.assertIos({ keyId: device.keyId, challenge: next, assertion: await device.assert(next) });
+    expect(seen).toHaveLength(1);
+
+    const refusing = setup({}, { checkAttestation: () => false });
+    const throwing = setup({}, {
+      checkAttestation: () => {
+        throw new Error('too many keys for this device');
+      },
+    });
+    for (const [{ appCheck: service, store }, reason] of [
+      [refusing, 'attestation rejected by checkAttestation'],
+      [throwing, 'too many keys for this device'],
+    ] as const) {
+      const other = await apple.createDevice(APP_ID);
+      const otherChallenge = await challengeOf(service);
+      const input = { keyId: other.keyId, challenge: otherChallenge, attestation: await other.attest(otherChallenge) };
+      await expect(service.attestIos(input)).rejects.toMatchObject({ code: 'attestation_rejected', message: expect.stringContaining(reason) });
+      expect(await service.handle('ios/attest', input)).toMatchObject({ status: 403 });
+      expect(await store.get(`ios:${Buffer.from(other.keyId, 'base64').toString('base64url')}`)).toBeNull();
+    }
+  });
+
+  it('lets checkAttestation answer with its own error, e.g. while Apple is unreachable', async () => {
+    let calls = 0;
+    const { appCheck } = setup({}, {
+      checkAttestation: () => {
+        if (++calls === 1) throw new AppCheckError('provider_unavailable', 'Apple did not answer');
+        return true;
+      },
+    });
+    const device = await apple.createDevice(APP_ID);
+    const challenge = await challengeOf(appCheck);
+    const input = { keyId: device.keyId, challenge, attestation: await device.attest(challenge) };
+    expect(await appCheck.handle('ios/attest', input)).toMatchObject({ status: 503, body: { error: { code: 'provider_unavailable' } } });
+    // Nothing was used up: the same attestation goes through on retry.
+    await expect(appCheck.attestIos(input)).resolves.toBeDefined();
+  });
+
+  it('keeps the challenge usable when the key cannot be stored', async () => {
+    const store = new MemoryStore();
+    let failures = 1;
+    const flaky: AppCheckStore = {
+      get: (key) => store.get(key),
+      add: (key, value, options) => store.add(key, value, options),
+      delete: (key) => store.delete(key),
+      put: async (key, value, options) => {
+        if (key.startsWith('ios:') && failures-- > 0) throw new Error('store is down');
+        return store.put(key, value, options);
+      },
+    };
+    const { appCheck } = setup({ store: flaky });
+    const device = await apple.createDevice(APP_ID);
+    const challenge = await challengeOf(appCheck);
+    const input = { keyId: device.keyId, challenge, attestation: await device.attest(challenge) };
+    await expect(appCheck.attestIos(input)).rejects.toMatchObject({ code: 'internal_error' });
+    await expect(appCheck.attestIos(input)).resolves.toBeDefined();
+    await expect(appCheck.attestIos(input)).rejects.toMatchObject({ code: 'invalid_challenge' });
+  });
+
   it('rejects a replayed assertion (counter must increase)', async () => {
-    const { appCheck } = setup();
+    // With challenge reuse allowed, the counter is what stops the replay.
+    const { appCheck } = setup({ oneTimeChallenges: false });
     const device = await apple.createDevice(APP_ID);
     const challenge = await challengeOf(appCheck);
     await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
@@ -253,7 +340,8 @@ describe('iOS App Attest flow', () => {
   });
 
   it('keeps the counter when the same attestation is submitted twice', async () => {
-    const { appCheck } = setup();
+    // Reusing challenges, which oneTimeChallenges would refuse first, to reach the counter check.
+    const { appCheck } = setup({ oneTimeChallenges: false });
     const device = await apple.createDevice(APP_ID);
     const challenge = await challengeOf(appCheck);
     const attestation = await device.attest(challenge);
@@ -326,8 +414,8 @@ describe('challenges', () => {
     ).rejects.toMatchObject({ code: 'invalid_challenge' });
   });
 
-  it('are single-use when oneTimeChallenges is on', async () => {
-    const { appCheck } = setup({ oneTimeChallenges: true });
+  it('are single-use by default when there is a store', async () => {
+    const { appCheck } = setup();
     const device = await apple.createDevice(APP_ID);
     const challenge = await challengeOf(appCheck);
     const attestation = await device.attest(challenge);
@@ -336,10 +424,31 @@ describe('challenges', () => {
       code: 'invalid_challenge',
       message: expect.stringContaining('already used'),
     });
+
+    // Turned off, a challenge works until it expires.
+    const reusable = setup({ oneTimeChallenges: false }).appCheck;
+    const again = await challengeOf(reusable);
+    const other = await apple.createDevice(APP_ID);
+    const otherAttestation = await other.attest(again);
+    await reusable.attestIos({ keyId: other.keyId, challenge: again, attestation: otherAttestation });
+    await expect(reusable.attestIos({ keyId: other.keyId, challenge: again, attestation: otherAttestation })).resolves.toBeDefined();
+  });
+
+  it('are used once even by concurrent requests', async () => {
+    const { appCheck } = setup();
+    const device = await apple.createDevice(APP_ID);
+    const first = await challengeOf(appCheck);
+    await appCheck.attestIos({ keyId: device.keyId, challenge: first, attestation: await device.attest(first) });
+    const challenge = await challengeOf(appCheck);
+    const assertion = await device.assert(challenge);
+    const results = await Promise.allSettled(
+      [1, 2, 3].map(() => appCheck.assertIos({ keyId: device.keyId, challenge, assertion })),
+    );
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
   });
 
   it('survive a failed attempt so the client can retry', async () => {
-    const { appCheck } = setup({ oneTimeChallenges: true });
+    const { appCheck } = setup();
     const device = await apple.createDevice(APP_ID);
     const challenge = await challengeOf(appCheck);
     await expect(appCheck.attestIos({ keyId: device.keyId, challenge, attestation: 'AAAA' })).rejects.toMatchObject({
@@ -451,6 +560,9 @@ describe('configuration', () => {
     expect(() => createAppCheck({ secret: '' })).toThrow(/secret is required/);
     expect(() => createAppCheck({ secret: SECRET, ios: { teamId: TEAM, bundleId: BUNDLE } })).toThrow(/store/);
     expect(() => createAppCheck({ secret: SECRET, oneTimeChallenges: true })).toThrow(/store/);
+    // A store left null is no store, not a request for one-time challenges.
+    expect(() => createAppCheck({ secret: SECRET, store: null as never })).not.toThrow();
+    expect(() => setup({}, { checkAttestation: 'yes' as never })).toThrow(/ios.checkAttestation must be a function/);
     expect(() =>
       createAppCheck({ secret: SECRET, store: new MemoryStore(), ios: { teamId: TEAM, bundleId: BUNDLE, rootCertificate: 'nope' } }),
     ).toThrow(/rootCertificate/);
@@ -490,7 +602,7 @@ describe('configuration', () => {
     await expect(tokenOnly.attestIos({ keyId: 'AAAA', challenge, attestation: 'AAAA' })).rejects.toMatchObject({
       code: 'platform_not_configured',
     });
-    await expect(tokenOnly.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA', 'AAAA'] })).rejects.toMatchObject({
+    await expect(tokenOnly.attestAndroidKeyAttestation({ challenge, certificateChain: ['AAAA', 'AAAA'], signature: 'AAAA' })).rejects.toMatchObject({
       code: 'platform_not_configured',
     });
   });
