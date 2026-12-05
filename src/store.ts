@@ -3,9 +3,15 @@
  * attestation status list and, with `oneTimeProofs`, used proof nonces. Values are strings.
  *
  * Verifying a token never touches the store; verifying a proof only does with `oneTimeProofs`.
+ *
+ * Keys the library uses: `ios:<keyId>` and `android:<keyId>` (device key records, JSON),
+ * `challenge:<id>` (used challenges), `proof:<deviceId>:<nonce>` (used proof nonces) and
+ * `android-attestation-status` (the status list).
  */
 export interface AppCheckStore {
+  /** The value, or null when the key is absent or expired. */
   get(key: string): Promise<string | null>;
+  /** Stores the value, replacing any other; with `ttlSeconds` it expires after that long. */
   put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
   delete(key: string): Promise<void>;
   /**
@@ -23,8 +29,10 @@ export interface AppCheckStore {
  */
 export class MemoryStore implements AppCheckStore {
   private readonly entries = new Map<string, { value: string; expiresAt: number }>();
+  /** Every 1024th write sweeps out expired entries. */
   private writes = 0;
 
+  /** `now`: clock override for tests, Unix milliseconds. */
   constructor(private readonly now: () => number = Date.now) {}
 
   async get(key: string): Promise<string | null> {

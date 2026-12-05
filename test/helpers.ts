@@ -1,3 +1,7 @@
+// Test fakes built with fresh keys on each run: Apple's App Attest PKI and devices, an
+// Android Keystore under Google-shaped attestation chains, Play Integrity tokens, and
+// request proofs. Real Apple and Google data is in test/fixtures.
+
 import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import type { webcrypto } from 'node:crypto';
@@ -15,6 +19,7 @@ function cborHead(major: number, value: number): Uint8Array {
   return Uint8Array.of((major << 5) | 26, value >>> 24, (value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff);
 }
 
+/** Minimal CBOR encoder: integers, strings, byte strings, arrays, and plain objects as maps. */
 export function cborEncode(value: unknown): Uint8Array {
   if (typeof value === 'number') return value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value);
   if (typeof value === 'string') return concatBytes(cborHead(3, utf8(value).length), utf8(value));
@@ -52,13 +57,16 @@ function generateEcKey(namedCurve: 'P-256' | 'P-384'): Promise<webcrypto.CryptoK
 
 // ------------------------------------------------------------- fake Apple PKI
 
+/** A stand-in for Apple's App Attest CA: a root and an intermediate that certify device keys. */
 export interface FakeApple {
+  /** Pass as `ios.rootCertificate`. */
   rootPem: string;
   /** Simulates `generateKey` + `attestKey` on a device. */
   createDevice(appId: string, options?: DeviceOptions): Promise<FakeIosDevice>;
 }
 
 export interface DeviceOptions {
+  /** Which AAGUID the attestation carries. Default production. */
   environment?: 'production' | 'development' | 'sandbox';
   /** Appended to authData as Apple's extensions map. */
   validationCategory?: number;
@@ -69,10 +77,13 @@ export interface DeviceOptions {
 export interface FakeIosDevice {
   /** Base64, as DCAppAttestService returns it. */
   keyId: string;
+  /** An attestation object for `challenge`, base64. */
   attest(challenge: string): Promise<string>;
+  /** An assertion over `challenge`, base64. `counter` and `appId` override what it carries. */
   assert(challenge: string, options?: { counter?: number; appId?: string }): Promise<string>;
 }
 
+/** A new fake App Attest CA (P-384, like Apple's). */
 export async function createFakeApple(): Promise<FakeApple> {
   const notBefore = new Date(Date.now() - 86_400_000);
   const notAfter = new Date(Date.now() + 365 * 86_400_000);
@@ -274,16 +285,20 @@ export interface FakeKeyOptions {
   packageName?: string;
   /** SHA-256 digest of the app signing certificate. */
   signatureDigest?: Uint8Array;
+  /** SecurityLevel ENUMERATED: 0 software, 1 TEE (default), 2 StrongBox. */
   securityLevel?: 0 | 1 | 2;
   /** Defaults to `securityLevel`. */
   keyMintSecurityLevel?: 0 | 1 | 2;
+  /** VerifiedBootState ENUMERATED: 0 verified (default), 1 self-signed, 2 unverified, 3 failed. */
   bootState?: 0 | 1 | 2 | 3;
   deviceLocked?: boolean;
+  /** KeyOrigin; default 0, GENERATED. */
   origin?: number;
   /** YYYYMM; default 202602. */
   patchLevel?: number;
 }
 
+/** A KeyDescription (attestation version 400) with the given values, DER, as the attestation extension holds it. */
 export function encodeKeyDescription(options: FakeKeyOptions): Uint8Array {
   const level = options.securityLevel ?? 1;
   const applicationId = derTlv(
@@ -332,13 +347,21 @@ export interface FakeKeystoreKey {
   forgeChild(options: FakeKeyOptions): Promise<string[]>;
 }
 
+/** A device's Keystore under a fake Google attestation root. */
 export interface FakeKeystore {
+  /** Pass in `rootCertificates`. */
   rootPem: string;
+  /** A new attested key whose attestation extension carries `options`. */
   createKey(options: FakeKeyOptions): Promise<FakeKeystoreKey>;
 }
 
+/** The Android key attestation extension (see src/android/key-attestation.ts). */
 const KEY_DESCRIPTION_OID = '1.3.6.1.4.1.11129.2.1.17';
 
+/**
+ * A fake Keystore whose chains have the shape of real ones: factory (root, intermediate
+ * named by serialNumber, attestation key) or RKP (root, Droid CA2, Droid CA3, attestation key).
+ */
 export async function createFakeKeystore(
   options: {
     provisioning?: 'remote' | 'factory';
@@ -476,6 +499,7 @@ export async function makeProof(
 
 // ------------------------------------------------------- fake Play Integrity
 
+/** Issues classic Play Integrity tokens under fresh response keys. */
 export interface FakePlayIntegrity {
   /** What Play Console hands out under "Manage and download my response encryption keys". */
   responseKeys: { decryptionKey: string; verificationKey: string };
@@ -528,6 +552,7 @@ export interface FakeDeviceKey {
   sign(message: string): Promise<string>;
 }
 
+/** A new P-256 device key. */
 export async function createDeviceKey(): Promise<FakeDeviceKey> {
   const keys = await generateEcKey('P-256');
   const spki = new Uint8Array(await crypto.subtle.exportKey('spki', keys.publicKey));

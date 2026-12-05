@@ -1,3 +1,5 @@
+// App Attest assertions: signatures by an attested key, made without contacting Apple.
+
 import { concatBytes, equalBytes, utf8 } from '../util/bytes';
 import { decodeCbor } from '../util/cbor';
 import { importP256PublicKey, sha256, verifyEcdsa } from '../util/crypto';
@@ -12,6 +14,7 @@ export interface AssertionInput {
   clientDataHash: Uint8Array;
   /** The attested key: SubjectPublicKeyInfo DER, or the 65-byte uncompressed point. */
   publicKey: Uint8Array;
+  /** The App ID (`<teamId>.<bundleId>`) the key was attested for. */
   appId: string;
   /**
    * Counter from the last accepted assertion, 0 right after attestation.
@@ -36,7 +39,7 @@ export async function verifyAssertion(input: AssertionInput): Promise<AssertionR
     const sig = object.get('signature');
     const data = object.get('authenticatorData');
     if (!(sig instanceof Uint8Array) || !(data instanceof Uint8Array)) throw new Error('missing fields');
-    signature = ecdsaDerToRaw(sig, 32);
+    signature = ecdsaDerToRaw(sig, 32); // P-256: r and s are 32 bytes each
     authenticatorData = data;
   } catch (error) {
     throw new AttestationError(`assertion object is malformed: ${(error as Error).message}`);

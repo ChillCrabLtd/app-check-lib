@@ -5,6 +5,7 @@ import { randomBytes, type HmacKeyRing } from './util/crypto';
 // Never a prefix of a JWT signing input (those are pure base64url and dots),
 // so a challenge MAC can't be passed off as a token signature or vice versa.
 const MAC_CONTEXT = 'app-check:challenge:v1:';
+/** An issued challenge has about 73 characters; longer input is refused unparsed. */
 const MAX_CHALLENGE_LENGTH = 128;
 
 export interface Challenge {
@@ -16,12 +17,16 @@ export interface Challenge {
 export interface VerifiedChallenge {
   /** Random part, unique per challenge; the key for one-time-use tracking. */
   id: string;
+  /** Unix seconds. */
   expiresAt: number;
 }
 
 /**
  * Stateless challenges: `<expiry>.<random>.<mac>`. The server keeps nothing
  * between issuing and verifying, so issuing costs no storage operation.
+ *
+ * `expiry` is in Unix seconds, written in base 36; `random` is 16 random bytes and `mac`
+ * the HMAC-SHA256 of `MAC_CONTEXT` + `<expiry>.<random>`, both base64url.
  */
 export class ChallengeService {
   constructor(
@@ -36,6 +41,7 @@ export class ChallengeService {
     return { challenge: `${body}.${base64UrlEncode(mac)}`, expiresAt };
   }
 
+  /** Checks that this server issued the challenge and that it has not expired. One-time use is up to the caller. */
   async verify(challenge: string, nowSeconds: number): Promise<VerifiedChallenge> {
     const parts = challenge.length <= MAX_CHALLENGE_LENGTH ? challenge.split('.') : [];
     if (parts.length !== 3 || !/^[0-9a-z]{1,11}$/.test(parts[0])) {

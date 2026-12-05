@@ -28,7 +28,9 @@ import Foundation
 
 /// An error answered by the server: `{ "error": { "code": ... } }` with a non-200 status.
 public struct AppCheckServerError: Error, Sendable {
+  /// The HTTP status.
   public let status: Int
+  /// The server's error code, e.g. `unknown_key`.
   public let code: String
 }
 
@@ -37,15 +39,20 @@ public enum AppCheckClientError: Error, Sendable {
   case unsupportedDevice
   /// A request to authorize has no absolute URL with a host.
   case invalidURL
+  /// The server answered with something other than the expected JSON.
   case invalidResponse
 }
 
 public actor AppCheckClient {
+  /// How the client gets its tokens.
   public enum Provider: Sendable {
+    /// App Attest, on a real device.
     case appAttest
+    /// A debug token the development server lists in `debugTokens`, where App Attest is unavailable.
     case debug(token: String)
   }
 
+  /// A token exchange answer. `expiresAt - expiresIn` is the server's clock.
   private struct Exchange: Decodable {
     let token: String
     let expiresIn: Double
@@ -200,6 +207,7 @@ public actor AppCheckClient {
 
   // MARK: - Token exchange
 
+  /// Gets a new token, and the server's clock from its answer.
   private func refresh() async throws -> (value: String, keyId: String?) {
     let exchange: Exchange
     switch provider {
@@ -215,6 +223,7 @@ public actor AppCheckClient {
     return (exchange.token, keyId)
   }
 
+  /// Refreshes with the stored key, or attests a new one when there is none or the server no longer accepts it.
   private func exchangeWithAppAttest() async throws -> Exchange {
     if let keyId = defaults.string(forKey: Keys.keyId) {
       do {
@@ -306,6 +315,7 @@ public actor AppCheckClient {
     return false
   }
 
+  /// A fresh challenge from the server.
   private func challenge() async throws -> String {
     let response: ChallengeResponse = try await post("challenge", [:])
     return response.challenge
@@ -313,6 +323,7 @@ public actor AppCheckClient {
 
   // MARK: - Helpers
 
+  /// Unix seconds on the server's clock.
   private func serverNow() -> Double {
     Date().timeIntervalSince1970 + clockOffset
   }
@@ -328,6 +339,7 @@ public actor AppCheckClient {
       .replacingOccurrences(of: "=", with: "")
   }
 
+  /// POSTs `body` as JSON to an exchange route. A non-200 answer throws `AppCheckServerError` with the server's error code.
   private func post<Response: Decodable>(_ route: String, _ body: [String: String]) async throws -> Response {
     var url = baseURL
     for component in route.split(separator: "/") { url.appendPathComponent(String(component)) }

@@ -1,3 +1,6 @@
+// X.509 certificate parsing and chain validation (RFC 5280), limited to what App Attest
+// and Android key attestation certificates use.
+
 import { equalBytes } from './bytes';
 import { importEcPublicKey, src, verifyEcdsa, type EcCurve, type HashName } from './crypto';
 import {
@@ -12,39 +15,54 @@ import {
   parseDer,
 } from './der';
 
+// Algorithms and extensions are named by OIDs; `decodeOid` explains the numbering.
+
+/** id-ecPublicKey (ANSI X9.62, RFC 5480): an elliptic-curve public key; its curve is named separately. */
 const OID_EC_PUBLIC_KEY = '1.2.840.10045.2.1';
+/** rsaEncryption (PKCS #1, RFC 8017): an RSA public key. */
 const OID_RSA_ENCRYPTION = '1.2.840.113549.1.1.1';
+/** basicConstraints (RFC 5280): whether the certificate is a CA, and how many CAs may follow below it. */
 const OID_BASIC_CONSTRAINTS = '2.5.29.19';
+/** keyUsage (RFC 5280): what the certified key may be used for, e.g. signing certificates. */
 const OID_KEY_USAGE = '2.5.29.15';
 /** The extensions `verifyCertificateChain` acts on; any other one marked critical fails the chain (RFC 5280, 4.2). */
 const UNDERSTOOD_CRITICAL_EXTENSIONS = new Set([OID_BASIC_CONSTRAINTS, OID_KEY_USAGE]);
 
+/** Supported named curves by OID; `size` is the length of a coordinate (and of r and s) in bytes. */
 const CURVES: Record<string, { name: EcCurve; size: number }> = {
-  '1.2.840.10045.3.1.7': { name: 'P-256', size: 32 },
-  '1.3.132.0.34': { name: 'P-384', size: 48 },
+  '1.2.840.10045.3.1.7': { name: 'P-256', size: 32 }, // prime256v1 (ANSI X9.62), also secp256r1
+  '1.3.132.0.34': { name: 'P-384', size: 48 }, // secp384r1 (SEC 2)
 };
 
+/** Supported signature algorithms by OID: the key type that signs, and the hash it signs over. */
 const SIGNATURE_ALGORITHMS: Record<string, { key: 'EC' | 'RSA'; hash: HashName }> = {
-  '1.2.840.10045.4.3.2': { key: 'EC', hash: 'SHA-256' },
-  '1.2.840.10045.4.3.3': { key: 'EC', hash: 'SHA-384' },
-  '1.2.840.10045.4.3.4': { key: 'EC', hash: 'SHA-512' },
-  '1.2.840.113549.1.1.11': { key: 'RSA', hash: 'SHA-256' },
-  '1.2.840.113549.1.1.12': { key: 'RSA', hash: 'SHA-384' },
-  '1.2.840.113549.1.1.13': { key: 'RSA', hash: 'SHA-512' },
+  '1.2.840.10045.4.3.2': { key: 'EC', hash: 'SHA-256' }, // ecdsa-with-SHA256 (ANSI X9.62)
+  '1.2.840.10045.4.3.3': { key: 'EC', hash: 'SHA-384' }, // ecdsa-with-SHA384
+  '1.2.840.10045.4.3.4': { key: 'EC', hash: 'SHA-512' }, // ecdsa-with-SHA512
+  '1.2.840.113549.1.1.11': { key: 'RSA', hash: 'SHA-256' }, // sha256WithRSAEncryption (PKCS #1)
+  '1.2.840.113549.1.1.12': { key: 'RSA', hash: 'SHA-384' }, // sha384WithRSAEncryption
+  '1.2.840.113549.1.1.13': { key: 'RSA', hash: 'SHA-512' }, // sha512WithRSAEncryption
 };
 
+/** The fields of an X.509 certificate this library uses. */
 export interface Certificate {
+  /** The whole certificate, DER. */
   raw: Uint8Array;
   /** The signed TBSCertificate TLV. */
   tbs: Uint8Array;
   /** Serial number magnitude, without leading zero octets. */
   serialNumber: Uint8Array;
+  /** OID of the issuer's signature algorithm, e.g. `1.2.840.10045.4.3.2` (ECDSA with SHA-256). */
   signatureAlgorithm: string;
   /** Signature bits: a DER-encoded ECDSA signature, or the raw RSA signature. */
   signature: Uint8Array;
+  /** The issuer's distinguished name, DER; compare it as bytes, or read it with `parseName`. */
   issuer: Uint8Array;
+  /** The subject's distinguished name, DER. */
   subject: Uint8Array;
+  /** Start of the validity period, Unix milliseconds. */
   notBefore: number;
+  /** End of the validity period, Unix milliseconds. */
   notAfter: number;
   /** SubjectPublicKeyInfo TLV, importable as `spki`. */
   spki: Uint8Array;
@@ -53,8 +71,11 @@ export interface Certificate {
   curve?: { name: EcCurve; size: number };
   /** The subjectPublicKey bits: for EC keys, the point in X9.62 uncompressed form. */
   publicKey: Uint8Array;
+  /** Extensions by OID, each with its criticality and the DER inside its extnValue. */
   extensions: Map<string, { critical: boolean; value: Uint8Array }>;
+  /** The cA flag of basicConstraints. */
   isCa: boolean;
+  /** The pathLenConstraint of basicConstraints: how many intermediates may follow below this CA. */
   pathLength?: number;
 }
 
@@ -154,10 +175,12 @@ export function parseCertificate(der: Uint8Array): Certificate {
   };
 }
 
+/** The OID of an AlgorithmIdentifier, `SEQUENCE { algorithm OID, parameters }`, given its value. */
 function algorithmOid(algorithmIdentifier: Uint8Array): string {
   return decodeOid(expectTag(derChildren(algorithmIdentifier)[0], TAG.OID, 'algorithm OID').value);
 }
 
+/** The bytes of a BIT STRING value. Its first octet counts unused trailing bits; only whole octets (0) are accepted. */
 function bitStringBytes(value: Uint8Array): Uint8Array {
   if (value.length < 1 || value[0] !== 0) throw new Error('X.509: unsupported BIT STRING');
   return value.subarray(1);
@@ -207,7 +230,11 @@ function isReasonableRsaKey(publicKey: Uint8Array): boolean {
   }
 }
 
-/** Attribute values of a distinguished name, keyed by attribute OID (e.g. 2.5.4.3 for CN). */
+/**
+ * Attribute values of a distinguished name, keyed by attribute OID (e.g. 2.5.4.3 for CN).
+ * A Name is a SEQUENCE of SETs of `{ type OID, value }`. Every value is read as UTF-8,
+ * whatever its string type, and a type that appears twice keeps its last value.
+ */
 export function parseName(name: Uint8Array): Map<string, string> {
   const attributes = new Map<string, string>();
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });

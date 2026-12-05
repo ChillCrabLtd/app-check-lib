@@ -1,3 +1,7 @@
+// Public API. `createAppCheck` runs the whole flow: challenges, attestation, tokens and
+// request proofs (options in config.ts). The platform verifiers it is built on are exported
+// too, for callers that assemble their own flow.
+
 export { createAppCheck } from './app-check';
 export type {
   AppCheck,
@@ -34,6 +38,7 @@ export type { ProofInput, ProofMessageInput } from './proof';
 export { MemoryStore } from './store';
 export type { AppCheckStore } from './store';
 
+// Android hardware key attestation: chain validation and the policy on the attested key.
 export { evaluateKeyDescription, parseKeyDescription, verifyKeyAttestation } from './android/key-attestation';
 export type {
   AttestationApplicationId,
@@ -48,6 +53,7 @@ export type {
 } from './android/key-attestation';
 export { GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM } from './android/roots';
 
+// Play Integrity: token decoding and the policy on the verdict.
 export {
   GoogleIntegrityDecoder,
   LocalIntegrityDecoder,

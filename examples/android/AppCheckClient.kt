@@ -178,6 +178,7 @@ class AppCheckClient(
         }
     }
 
+    /** Refreshes the token with the registered device key, or attests a new key when there is none or the server no longer accepts it. */
     private fun exchangeWithDeviceKey(): JSONObject {
         val keyId = preferences.getString(PREF_KEY_ID, null)
         val privateKey = devicePrivateKey()
@@ -282,6 +283,7 @@ class AppCheckClient(
         return Base64.encodeToString(digest.digest(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
+    /** A fresh challenge from the server. */
     private fun challenge(): String = post("challenge", JSONObject()).getString("challenge")
 
     /** `null` when there is no key yet, or the stored one did not survive (restored backup, cleared credentials). */
@@ -291,6 +293,7 @@ class AppCheckClient(
         null
     }
 
+    /** A SHA256withECDSA signature of [message], in the DER form `Signature` produces and the server accepts. */
     private fun sign(privateKey: PrivateKey, message: ByteArray): ByteArray =
         Signature.getInstance("SHA256withECDSA").run {
             initSign(privateKey)
@@ -298,6 +301,7 @@ class AppCheckClient(
             sign()
         }
 
+    /** Unix seconds on the server's clock. */
     private fun serverNow(): Long = System.currentTimeMillis() / 1000 + clockOffset
 
     private fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -305,6 +309,7 @@ class AppCheckClient(
     private fun base64Url(bytes: ByteArray): String =
         Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
+    /** POSTs [body] as JSON to an exchange route. A non-200 answer throws [AppCheckServerException] with the server's error code. */
     private fun post(route: String, body: JSONObject): JSONObject {
         val connection = URL("$baseUrl/$route").openConnection() as HttpURLConnection
         try {
@@ -358,11 +363,15 @@ class AppCheckClient(
         }
 
         private val random = SecureRandom()
+        /** The Android Keystore provider, backed by the device's secure hardware where it has some. */
         private const val KEYSTORE = "AndroidKeyStore"
+        /** Alias of the device key in the Keystore. */
         private const val KEY_ALIAS = "app_check_device_key"
+        /** Preference holding the `keyId` the server returned for the device key. */
         private const val PREF_KEY_ID = "keyId"
         private const val TOKEN_HEADER = "X-App-Check"
         private const val PROOF_HEADER = "X-App-Check-Proof"
+        /** Connect and read timeout of each exchange request. */
         private const val TIMEOUT_MILLIS = 15_000
 
         /** Refresh this long before the token expires (or halfway through a shorter-lived token). */

@@ -1,3 +1,9 @@
+/**
+ * What went wrong, as clients see it in `{ "error": { "code" } }`. Each code has a fixed
+ * HTTP status and public message. 4xx codes are for the client to act on (fix the request,
+ * get a new challenge, attest again, refresh the token); 5xx codes point at the server's
+ * configuration, a bug, or an unreachable provider.
+ */
 export type AppCheckErrorCode =
   | 'invalid_request'
   | 'payload_too_large'
@@ -18,6 +24,7 @@ export type AppCheckErrorCode =
   | 'misconfigured'
   | 'internal_error';
 
+/** HTTP status and client-safe message of each code. */
 const DETAILS: Record<AppCheckErrorCode, { status: number; message: string }> = {
   invalid_request: { status: 400, message: 'The request is malformed.' },
   payload_too_large: { status: 413, message: 'The request body is too large.' },
@@ -45,8 +52,10 @@ const DETAILS: Record<AppCheckErrorCode, { status: number; message: string }> = 
  */
 export class AppCheckError extends Error {
   readonly code: AppCheckErrorCode;
+  /** The HTTP status to answer with. */
   readonly status: number;
   readonly publicMessage: string;
+  /** Seconds for a `Retry-After` header, when the provider asked for a pause. */
   readonly retryAfterSeconds?: number;
 
   constructor(code: AppCheckErrorCode, message?: string, options?: { cause?: unknown; retryAfterSeconds?: number }) {
@@ -59,6 +68,10 @@ export class AppCheckError extends Error {
   }
 }
 
+/**
+ * Recognises an `AppCheckError` by its name and code rather than `instanceof`, so errors
+ * from another copy of the library (its other module format, say) are recognised too.
+ */
 export function isAppCheckError(error: unknown): error is AppCheckError {
   return error instanceof Error && error.name === 'AppCheckError' && typeof (error as AppCheckError).code === 'string';
 }

@@ -1,3 +1,8 @@
+// The service `createAppCheck` returns. Devices exchange an attestation (once per key) or
+// a signature by their registered key (on each refresh) for a short-lived token; API
+// requests then carry the token and a request proof, verified by signature checks alone
+// (plus one store write per request with `oneTimeProofs`).
+
 import {
   anySerialRevoked,
   evaluateKeyDescription,
@@ -54,13 +59,16 @@ import { ecdsaDerToRaw } from './util/der';
 import { ecPointFromSpki, parseCertificate, type Certificate } from './util/x509';
 
 const DAY_SECONDS = 86_400;
+/** Shortest accepted secret or debug token, in characters. */
 const MIN_SECRET_LENGTH = 32;
+/** Largest exchange request body `handleRequest` reads. */
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_DEBUG_TOKEN_LENGTH = 256;
 /** Default cap on a body read to check a request proof's digest. */
 const DEFAULT_MAX_PROOF_BODY_BYTES = 8 * 1024 * 1024;
 /** How old an Android attestation status list may get before exchanges report it. */
 const REVOCATION_STALE_WARNING_MS = 3 * DAY_SECONDS * 1000;
+/** Every exchange route, as `fetch` matches them against the request path. */
 const ROUTES: readonly AppCheckRoute[] = [
   'challenge',
   'ios/attest',
@@ -70,6 +78,7 @@ const ROUTES: readonly AppCheckRoute[] = [
   'android/assert',
   'debug',
 ];
+/** Exchange responses carry challenges and tokens, which no cache may keep. */
 const RESPONSE_HEADERS = { 'cache-control': 'no-store' };
 /** A host name or bracketed IPv6 address, with an optional port, in canonical form. */
 const HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)(:\d{1,5})?$/;
@@ -77,19 +86,23 @@ const HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0
 export interface IosAttestInput {
   /** Key identifier from `DCAppAttestService.generateKey()` (base64). */
   keyId: string;
+  /** A challenge from `createChallenge`; the app passes its SHA-256 to `attestKey` as client data. */
   challenge: string;
   /** Attestation object from `attestKey`, base64-encoded. */
   attestation: string;
 }
 
 export interface IosAssertInput {
+  /** The identifier of an attested key, base64, as sent to `attestIos`. */
   keyId: string;
+  /** A challenge from `createChallenge`; the app passes its SHA-256 to `generateAssertion` as client data. */
   challenge: string;
   /** Assertion object from `generateAssertion`, base64-encoded. */
   assertion: string;
 }
 
 export interface AndroidPlayIntegrityInput {
+  /** A challenge from `createChallenge`. */
   challenge: string;
   /**
    * A Play Integrity token whose `nonce` (classic request) or `requestHash` (standard
@@ -111,6 +124,7 @@ export interface AndroidPlayIntegrityInput {
 }
 
 export interface AndroidKeyAttestationInput {
+  /** A challenge from `createChallenge`. */
   challenge: string;
   /**
    * The certificate chain of a Keystore key generated with the challenge as its
@@ -127,6 +141,7 @@ export interface AndroidKeyAttestationInput {
 export interface AndroidAssertInput {
   /** The `keyId` returned by `android/play-integrity` or `android/key-attestation`. */
   keyId: string;
+  /** A challenge from `createChallenge`. */
   challenge: string;
   /** SHA256withECDSA signature of the challenge's UTF-8 bytes, base64-encoded. */
   signature: string;
@@ -164,6 +179,10 @@ export interface VerifyRequestOptions {
   maxBodyBytes?: number;
 }
 
+/**
+ * The service `createAppCheck` returns: the exchanges that turn an attestation or a device
+ * key signature into a token, the checks API requests go through, and HTTP adapters.
+ */
 export interface AppCheck {
   /** Issues a short-lived challenge. Stateless: no storage operation. */
   createChallenge(): Promise<ChallengeResponse>;
@@ -205,6 +224,10 @@ export interface AppCheck {
   errorResult(error: unknown): AppCheckHttpResult;
 }
 
+/**
+ * What the store keeps for an App Attest key, as JSON under `ios:<keyId>` (base64url).
+ * The short field names are part of the stored format.
+ */
 interface IosKeyRecord {
   /** SubjectPublicKeyInfo, base64url. */
   pk: string;
@@ -212,15 +235,25 @@ interface IosKeyRecord {
   c: number;
   /** Attested at, unix seconds. */
   at: number;
+  /** The App ID the key was attested for. */
   app: string;
+  /** Set for a development-environment key. */
   dev?: 1;
   /** Launch validation category at attestation, when the OS reported one. */
   vc?: number;
 }
 
+/**
+ * What the store keeps for an Android device key, as JSON under `android:<keyId>`, the keyId
+ * being the base64url SHA-256 of the key. Besides the key, it holds what the policy checked
+ * at attestation, to re-check at each refresh. The short field names are part of the stored format.
+ */
 interface AndroidKeyRecord {
+  /** SubjectPublicKeyInfo, base64url. */
   pk: string;
+  /** Attested at, unix seconds. */
   at: number;
+  /** The package the key was attested for. */
   app: string;
   /** How the key was registered: `pi` for Play Integrity, absent for key attestation. */
   m?: 'pi';
@@ -250,7 +283,10 @@ interface AndroidKeyRecord {
   pp?: PlayProtectVerdict;
 }
 
+// The configuration, validated and with defaults applied (see config.ts for each option).
+
 interface ResolvedIos {
+  /** `<teamId>.<bundleId>` for each bundle ID. */
   appIds: string[];
   allowDevelopment: boolean;
   keyTtlSeconds: number;
@@ -287,9 +323,11 @@ interface ResolvedHardwareKey {
 
 interface ResolvedAndroid {
   packageNames: string[];
+  /** Accepted app signing certificate digests (SHA-256). */
   certificateDigests: Uint8Array[];
   /** The same digests, base64url, to compare with the ones stored in key records. */
   acceptedDigests: Set<string>;
+  /** Exactly one of `playIntegrity` and `keyAttestation` is set. */
   playIntegrity?: ResolvedPlayIntegrity;
   keyAttestation?: ResolvedKeyAttestation;
 }
@@ -304,14 +342,17 @@ interface ResolvedKeyAttestation {
   requireRemoteProvisioning: boolean;
   minPatchLevel?: number;
   reattestAfterSeconds: number;
+  /** Absent with `revocationList: false`. */
   revocation?: RevocationList;
   check?: (description: KeyDescription, context: AndroidAttestationContext) => boolean | Promise<boolean>;
 }
 
+/** Creates the app check service. Throws `misconfigured` when the configuration is invalid. */
 export function createAppCheck(config: AppCheckConfig): AppCheck {
   return new AppCheckService(config);
 }
 
+/** Implements `AppCheck`. The constructor validates the whole configuration up front. */
 class AppCheckService implements AppCheck {
   private readonly store?: AppCheckStore;
   /** Absent on a service that only verifies ES256 tokens and has no `secret`. */
@@ -320,6 +361,7 @@ class AppCheckService implements AppCheck {
   private readonly ios?: ResolvedIos;
   private readonly android?: ResolvedAndroid;
   private readonly debugTokens: string[];
+  /** SHA-256 of each debug token, computed on first use. */
   private debugDigests?: Uint8Array[];
   private readonly tokenTtlSeconds: number;
   private readonly challengeTtlSeconds: number;
@@ -398,9 +440,11 @@ class AppCheckService implements AppCheck {
       config.acceptDevelopmentTokens ?? this.ios?.allowDevelopment ?? false,
     );
 
+    // So `fetch` can be passed around as a plain request handler.
     this.fetch = this.fetch.bind(this);
   }
 
+  /** Validates `ios` and applies its defaults. */
   private resolveIos(ios: IosConfig): ResolvedIos {
     if (!this.store) throw new AppCheckError('misconfigured', 'ios requires a store for device keys');
     const bundleIds = (Array.isArray(ios.bundleId) ? ios.bundleId : [ios.bundleId]).filter(Boolean);
@@ -430,6 +474,7 @@ class AppCheckService implements AppCheck {
     };
   }
 
+  /** Validates `android` and applies its defaults. */
   private resolveAndroid(android: AndroidConfig): ResolvedAndroid {
     if (!this.store) throw new AppCheckError('misconfigured', 'android requires a store for device keys');
     const packageNames = (Array.isArray(android.packageName) ? android.packageName : [android.packageName]).filter(
@@ -456,6 +501,7 @@ class AppCheckService implements AppCheck {
     };
   }
 
+  /** Validates `android.playIntegrity` and applies its defaults. */
   private resolvePlayIntegrity(config: PlayIntegrityConfig): ResolvedPlayIntegrity {
     if (Boolean(config.responseKeys) === Boolean(config.googleApi)) {
       throw new AppCheckError('misconfigured', 'android.playIntegrity needs exactly one of responseKeys and googleApi');
@@ -896,6 +942,8 @@ class AppCheckService implements AppCheck {
         throw new AppCheckError('invalid_request', 'body must be a JSON object');
       }
       let result: ChallengeResponse | ExchangeResponse;
+      // Each field has a length cap well above what a genuine client sends, so oversized
+      // input is refused before any decoding.
       switch (route.replace(/^\/+|\/+$/g, '')) {
         case 'challenge':
           result = await this.createChallenge();
@@ -1029,6 +1077,7 @@ class AppCheckService implements AppCheck {
     return this.store;
   }
 
+  /** Verifies a challenge and, with `oneTimeChallenges`, that it is unused. `consumeChallenge` marks it used. */
   private async checkChallenge(challenge: string, nowSeconds: number): Promise<VerifiedChallenge> {
     if (typeof challenge !== 'string') throw new AppCheckError('invalid_request', 'challenge is required');
     const verified = await this.requireChallenges().verify(challenge, nowSeconds);
@@ -1092,6 +1141,7 @@ class AppCheckService implements AppCheck {
     return { attested, packageName, status };
   }
 
+  /** Issues a token for `subject`, in the form exchanges answer with. */
   private async issueToken(subject: TokenSubject, nowSeconds: number): Promise<ExchangeResponse> {
     const { token, expiresAt } = await this.tokens.issue(subject, nowSeconds);
     return { token, expiresIn: expiresAt - nowSeconds, expiresAt };
@@ -1121,6 +1171,7 @@ class AppCheckService implements AppCheck {
     }
   }
 
+  /** Passes an exchange outcome to `onEvent`; without a listener, logs the failures and warnings an operator must see. */
   private emit(event: AppCheckEvent): void {
     if (!this.onEvent) {
       // Unexpected failures must not disappear just because no listener is attached.
@@ -1148,6 +1199,7 @@ function seconds(value: number | undefined, fallback: number, name: string, mini
   return value;
 }
 
+/** A required, non-empty string field of at most `maxLength` characters. */
 function text(fields: Record<string, unknown>, name: string, maxLength: number): string {
   const value = fields[name];
   if (typeof value !== 'string' || value === '') throw new AppCheckError('invalid_request', `${name} is required`);
@@ -1155,6 +1207,7 @@ function text(fields: Record<string, unknown>, name: string, maxLength: number):
   return value;
 }
 
+/** A `certificateChain` field: at most 8 strings of at most 8192 characters each. */
 function certificateList(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 8 || value.some((item) => typeof item !== 'string' || item.length > 8192)) {
     throw new AppCheckError('invalid_request', 'certificateChain must be an array of base64 certificates');
@@ -1167,6 +1220,7 @@ function proofKeyOf(spki: Uint8Array): string {
   return base64UrlEncode(ecPointFromSpki(spki));
 }
 
+/** A required base64 (or base64url) field, decoded. */
 function decodeField(value: unknown, name: string): Uint8Array {
   if (typeof value !== 'string' || value === '') throw new AppCheckError('invalid_request', `${name} is required`);
   try {
@@ -1176,6 +1230,7 @@ function decodeField(value: unknown, name: string): Uint8Array {
   }
 }
 
+/** Validates `android.keyAttestation` and applies its defaults. */
 function resolveKeyAttestation(config: KeyAttestationConfig): ResolvedKeyAttestation {
   const roots = parseRoots(config.rootCertificates, 'android.keyAttestation.rootCertificates');
   const boot = resolveBootPolicy(config, 'android.keyAttestation');
@@ -1195,6 +1250,7 @@ function resolveKeyAttestation(config: KeyAttestationConfig): ResolvedKeyAttesta
   };
 }
 
+/** A SHA-256 digest from the configuration: hex (colons and spaces allowed) or base64. */
 function decodeDigest(value: string, name: string): Uint8Array {
   const hex = value.replace(/[:\s]/g, '');
   if (/^[0-9a-fA-F]{64}$/.test(hex)) {
@@ -1298,6 +1354,7 @@ function hook<T extends (...args: never[]) => unknown>(value: T | undefined, nam
   return value;
 }
 
+/** A `revocationList` option: `false` turns revocation checks off; otherwise the list, with optional overrides. */
 function revocationList(value: unknown, name: string): RevocationList | undefined {
   if (value === false) return undefined;
   if (value !== undefined && (value === null || typeof value !== 'object')) {
@@ -1364,6 +1421,7 @@ async function verifyChallengeSignature(spki: Uint8Array, signature: Uint8Array,
   }
 }
 
+/** Validates `android.playIntegrity.hardwareKey` and applies its defaults. */
 function resolveHardwareKey(config: PlayIntegrityHardwareKeyConfig): ResolvedHardwareKey {
   const name = 'android.playIntegrity.hardwareKey';
   if (config === null || typeof config !== 'object') throw new AppCheckError('misconfigured', `${name} must be an object`);
@@ -1376,6 +1434,7 @@ function resolveHardwareKey(config: PlayIntegrityHardwareKeyConfig): ResolvedHar
   };
 }
 
+/** The boot state policy both hardware attestation configurations share. */
 function resolveBootPolicy(
   config: { bootStates?: VerifiedBootState[]; selfSignedBootKeys?: string[] },
   name: string,
@@ -1391,6 +1450,7 @@ function resolveBootPolicy(
   return { bootStates, selfSignedBootKeys, acceptedBootKeys: new Set(selfSignedBootKeys.map(base64UrlEncode)) };
 }
 
+/** The configured trust anchors, or else Google's hardware attestation roots. */
 function parseRoots(anchors: Array<string | Uint8Array> | undefined, name: string): Certificate[] {
   try {
     return (anchors ?? GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM).map((anchor) =>
@@ -1411,6 +1471,7 @@ function parseEcdsaSignature(bytes: Uint8Array): Uint8Array {
   }
 }
 
+/** A stored JSON record; `undefined` when there is none or it is unreadable. */
 function parseRecord<T>(value: string | null): T | undefined {
   if (!value) return undefined;
   try {
@@ -1421,6 +1482,7 @@ function parseRecord<T>(value: string | null): T | undefined {
   }
 }
 
+/** An exchange request body as UTF-8 text; `invalid_request` past `limit` bytes. */
 async function readBody(request: Request, limit: number): Promise<string> {
   return utf8Decode(await readBytes(request, limit, () => new AppCheckError('invalid_request', 'body is too large')));
 }
@@ -1429,6 +1491,7 @@ function payloadTooLarge(): AppCheckError {
   return new AppCheckError('payload_too_large', 'request body exceeds maxBodyBytes');
 }
 
+/** The `maxBodyBytes` option of `verifyRequest`, validated. */
 function maxBodyBytes(value: number | undefined): number {
   if (value === undefined) return DEFAULT_MAX_PROOF_BODY_BYTES;
   if (!Number.isInteger(value) || value < 0) throw new AppCheckError('misconfigured', 'maxBodyBytes must be a non-negative integer');
@@ -1443,6 +1506,7 @@ function staleWarning(status: RevocationSnapshot | undefined, nowMs: number): st
   return `attestation status list could not be refreshed and is ${age} old`;
 }
 
+/** An `AppCheckHttpResult` as a Web `Response` with a JSON body. */
 function toResponse(result: AppCheckHttpResult): Response {
   return new Response(JSON.stringify(result.body), {
     status: result.status,

@@ -1,15 +1,33 @@
+// Authenticator data, the WebAuthn structure App Attest attestations and assertions sign:
+//
+//   offset  bytes  field
+//   0       32     rpIdHash
+//   32      1      flags
+//   33      4      counter, big-endian
+//   attestations only:
+//   37      16     aaguid
+//   53      2      credentialId length L, big-endian
+//   55      L      credentialId
+//   55 + L  ...    public key, a COSE key (CBOR)
+//   then, in either, when present: Apple's extensions, a CBOR map
+
 import { decodeCborFirst, type CborValue } from '../util/cbor';
 
 /** Launch category of the attesting executable, as defined by Apple. 4 is the App Store, 2 TestFlight. */
 export type ValidationCategory = number;
 
+/** Apple's extensions to the authenticator data, when the OS provides them. */
 export interface AuthenticatorExtensions {
+  /** From `apple_validation_category_01`. */
   validationCategory?: ValidationCategory;
+  /** From `apple_bundle_version_01`. */
   bundleVersion?: string;
 }
 
 export interface AuthenticatorData {
+  /** SHA-256 of the App ID (`<teamId>.<bundleId>`). */
   rpIdHash: Uint8Array;
+  /** Signature counter: 0 at attestation, then higher with each assertion. */
   counter: number;
   /** Present in attestations only. */
   aaguid?: Uint8Array;
@@ -58,6 +76,7 @@ export function parseAuthenticatorData(data: Uint8Array, kind: 'attestation' | '
   return result;
 }
 
+/** Reads the extensions this library reports, under either spelling of their keys. */
 function readExtensions(map: Map<string | number, CborValue>): AuthenticatorExtensions {
   const extensions: AuthenticatorExtensions = {};
   const category = map.get('apple_validation_category_01') ?? map.get('validationCategory');

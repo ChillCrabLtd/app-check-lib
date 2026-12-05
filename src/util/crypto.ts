@@ -1,6 +1,11 @@
+// Thin wrappers over WebCrypto (`crypto.subtle`): hashing, randomness, ECDSA verification
+// and the HMAC keys that sign challenges and HS256 tokens.
+
 import { utf8 } from './bytes';
 
+/** The curves of the EC keys this library verifies with. */
 export type EcCurve = 'P-256' | 'P-384';
+/** The hashes certificate and token signatures are made over. */
 export type HashName = 'SHA-256' | 'SHA-384' | 'SHA-512';
 
 // WebCrypto typings want ArrayBuffer-backed views; every array handled here is one.
@@ -10,10 +15,12 @@ export async function sha256(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', src(data)));
 }
 
+/** Cryptographically secure random bytes. */
 export function randomBytes(length: number): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(length));
 }
 
+/** Imports a SubjectPublicKeyInfo as an ECDSA verification key; rejects when it is not on `curve`. */
 export function importEcPublicKey(spki: Uint8Array, curve: EcCurve): Promise<CryptoKey> {
   return crypto.subtle.importKey('spki', src(spki), { name: 'ECDSA', namedCurve: curve }, false, ['verify']);
 }
@@ -62,10 +69,12 @@ export class HmacKeyRing {
     return key;
   }
 
+  /** HMAC-SHA256 with the first (current) secret. */
   async sign(data: Uint8Array): Promise<Uint8Array> {
     return new Uint8Array(await crypto.subtle.sign('HMAC', await this.key(0), src(data)));
   }
 
+  /** True when any configured secret produced `signature`. */
   async verify(signature: Uint8Array, data: Uint8Array): Promise<boolean> {
     for (let i = 0; i < this.secrets.length; i++) {
       if (await crypto.subtle.verify('HMAC', await this.key(i), src(signature), src(data))) return true;

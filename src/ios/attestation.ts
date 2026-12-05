@@ -1,3 +1,6 @@
+// App Attest attestation: the one-time proof, made with Apple's help, that a new key lives
+// in the Secure Enclave of a genuine device running the app.
+
 import { concatBytes, equalBytes, utf8 } from '../util/bytes';
 import { decodeCbor } from '../util/cbor';
 import { sha256 } from '../util/crypto';
@@ -5,9 +8,15 @@ import { TAG, derChildren, parseDer } from '../util/der';
 import { parseCertificate, verifyCertificateChain, type Certificate } from '../util/x509';
 import { parseAuthenticatorData, type AuthenticatorExtensions } from './authenticator-data';
 
+/**
+ * The credential certificate's nonce extension. 1.2.840.113635 is Apple's OID arc
+ * (iso.member-body.us.apple); Apple assigns everything below it.
+ */
 const OID_APPLE_NONCE = '1.2.840.113635.100.8.2';
+// The AAGUID (16 bytes of authenticator data) tells the App Attest environment apart.
 // Apple's validation steps name the first value, its testing guide the second; both mean the sandbox.
 const AAGUIDS_DEVELOPMENT = [utf8('appattestdevelop'), utf8('appattestsandbox')];
+/** Production: "appattest" followed by seven zero bytes. */
 const AAGUID_PRODUCTION = concatBytes(utf8('appattest'), new Uint8Array(7));
 
 export interface AttestationInput {
@@ -19,16 +28,22 @@ export interface AttestationInput {
   clientDataHash: Uint8Array;
   /** Accepted App IDs (`<teamId>.<bundleId>`). */
   appIds: string[];
+  /** Accept keys from the development (sandbox) environment. */
   allowDevelopment: boolean;
+  /** Trust anchor: Apple's App Attest root CA. */
   root: Certificate;
+  /** Current time, Unix milliseconds. */
   nowMs: number;
+  /** Tolerated clock difference when checking validity periods, in milliseconds. */
   clockSkewMs: number;
 }
 
 export interface AttestationResult {
   /** The attested P-256 key as SubjectPublicKeyInfo DER. Store it to verify assertions. */
   publicKey: Uint8Array;
+  /** Which of the accepted App IDs the attestation is for. */
   appId: string;
+  /** The App Attest environment, from the AAGUID. */
   environment: 'production' | 'development';
   /** Receipt for Apple's fraud-risk API; not used by this library. */
   receipt?: Uint8Array;
@@ -73,6 +88,7 @@ export async function verifyAttestation(input: AttestationInput): Promise<Attest
   }
 
   // 1. The certificate chain leads to Apple's App Attest root. Apple signs with ECDSA only.
+  // (1.2.840.10045.4.3.x are the ecdsa-with-SHA-2 signature algorithms.)
   if (certificates.some((certificate) => certificate.keyAlgorithm !== 'EC' || !certificate.signatureAlgorithm.startsWith('1.2.840.10045.4.3.'))) {
     throw new AttestationError('certificate chain rejected: App Attest certificates use ECDSA');
   }

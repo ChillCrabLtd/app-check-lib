@@ -1,3 +1,7 @@
+// Minimal reader for DER, the binary encoding of ASN.1 used by X.509 certificates, key
+// files and Android's attestation extension. Every element is a TLV: an identifier octet
+// (the tag), a length, then the value; a constructed element's value is more elements.
+
 export interface DerElement {
   /** Identifier octet: class, constructed bit and (low) tag number. */
   tag: number;
@@ -11,6 +15,12 @@ export interface DerElement {
   end: number;
 }
 
+/**
+ * Identifier octets of the universal types this library reads (ITU-T X.680, X.690).
+ * SEQUENCE (16) and SET (17) are always constructed, so their octets include the
+ * constructed bit 0x20: 0x30 and 0x31. Context-specific constructed tags `[n]`, as in
+ * `[0] EXPLICIT`, are `0xa0 | n` and appear as literals where they are read.
+ */
 export const TAG = {
   BOOLEAN: 0x01,
   ENUMERATED: 0x0a,
@@ -24,6 +34,15 @@ export const TAG = {
   SEQUENCE: 0x30,
 } as const;
 
+/**
+ * Reads the element that starts at `offset`.
+ *
+ * Identifier octet: bits 8-7 are the class (0x00 universal, 0x40 application, 0x80
+ * context-specific, 0xc0 private), bit 6 (0x20) marks a constructed value, bits 5-1 are
+ * the tag number, or 0x1f when the number follows in base-128 octets.
+ * Length: a single octet below 0x80; otherwise `0x80 | n` followed by n big-endian
+ * length octets (at most 4 here).
+ */
 export function readDer(buffer: Uint8Array, offset = 0): DerElement {
   let p = offset;
   if (p >= buffer.length) throw new Error('DER: unexpected end');
@@ -73,11 +92,29 @@ export function derChildren(value: Uint8Array): DerElement[] {
   return children;
 }
 
+/** Returns `element` if its identifier octet is exactly `tag`; otherwise throws, naming `what`. */
 export function expectTag(element: DerElement | undefined, tag: number, what: string): DerElement {
   if (!element || element.tag !== tag) throw new Error(`DER: expected ${what}`);
   return element;
 }
 
+/**
+ * Decodes an OBJECT IDENTIFIER to dotted form, e.g. `2.5.4.3`.
+ *
+ * An OID is a path in one global tree of names (ITU-T X.660). Each number is an arc, and
+ * whoever owns an arc assigns the numbers below it, so the numbers have no meaning of
+ * their own: each is defined by the registry or standard of its parent arc. Arcs seen in
+ * this library:
+ *
+ * - `2.5.4` X.500 attribute types (X.520), `2.5.29` X.509 certificate extensions;
+ * - `1.2.840.<n>` organisations registered in the US: 10045 ANSI X9.62 (elliptic-curve
+ *   cryptography), 113549 RSA Data Security (PKCS), 113635 Apple;
+ * - `1.3.132` Certicom (SEC 2 curves);
+ * - `1.3.6.1.4.1.<n>` private enterprise number n, assigned by IANA (11129 is Google).
+ *
+ * Encoding: the first two arcs share one value, 40 × first + second; then every value is
+ * written in base 128, with the high bit set on each octet except its last.
+ */
 export function decodeOid(value: Uint8Array): string {
   const parts: number[] = [];
   let current = 0;
@@ -89,6 +126,7 @@ export function decodeOid(value: Uint8Array): string {
     pending = (byte & 0x80) !== 0;
     if (!pending) {
       if (parts.length === 0) {
+        // The first arc is 0, 1 or 2. After 0 or 1 the second is at most 39; after 2 it takes the rest.
         const first = Math.min(Math.floor(current / 40), 2);
         parts.push(first, current - first * 40);
       } else {
@@ -110,6 +148,7 @@ export function decodeTime(element: DerElement): number {
   if (element.tag === TAG.UTC_TIME) {
     match = text.match(/^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z$/);
     if (!match) throw new Error('DER: bad UTCTime');
+    // Two-digit years: 50-99 are 1950-1999, 00-49 are 2000-2049 (RFC 5280).
     const yy = Number(match[1]);
     year = yy >= 50 ? 1900 + yy : 2000 + yy;
   } else if (element.tag === TAG.GENERALIZED_TIME) {

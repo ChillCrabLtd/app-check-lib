@@ -1,8 +1,11 @@
 import { AppCheckError } from '../errors';
 import type { AppCheckStore } from '../store';
 
+/** Google's list of revoked and suspended attestation certificates: `{ entries: { <serial>: { status, ... } } }`. */
 const STATUS_URL = 'https://android.googleapis.com/attestation/status';
+/** Store key of the copy shared between instances. */
 const STORE_KEY = 'android-attestation-status';
+/** Bounds on how long a download counts as fresh, whatever its Cache-Control says. */
 const MIN_FRESH_SECONDS = 3600;
 const MAX_FRESH_SECONDS = 86_400;
 /** After a failed refresh, keep using the stale copy this long before trying again. */
@@ -14,7 +17,9 @@ const REFRESH_JITTER_MS = 10 * 60 * 1000;
 /** A hung download must not hold an attestation request open. */
 const FETCH_TIMEOUT_MS = 10_000;
 
+/** A downloaded list, as kept in the store (JSON). */
 interface Snapshot {
+  /** Listed serial numbers, as `normalizeSerial` returns them. */
   serials: string[];
   /** Unix ms until which the list needs no refresh. */
   freshUntil: number;
@@ -34,6 +39,7 @@ export interface RevocationSnapshot {
 export interface RevocationListOptions {
   /** Override for tests or custom egress. Defaults to the global `fetch`. */
   fetch?: typeof fetch;
+  /** Where to download the list. Defaults to Google's. */
   url?: string;
 }
 
@@ -43,6 +49,7 @@ export interface RevocationListOptions {
  * store; if a refresh fails, the previous copy keeps being used.
  */
 export class RevocationList {
+  /** The copy this instance uses. */
   private current?: { serials: Set<string>; freshUntil: number; fetchedAt?: number; stale: boolean };
   /**
    * When this instance started its current download, if one is under way: concurrent
@@ -81,6 +88,7 @@ export class RevocationList {
       }
     }
 
+    // A download counts as under way until its timeout, plus a margin, has passed.
     const downloading = this.downloadStartedAt !== undefined && nowMs - this.downloadStartedAt < FETCH_TIMEOUT_MS + 5_000;
     if (this.current && downloading) return this.view(nowMs);
     if (!this.current && this.failedWithoutCopyAt !== undefined && nowMs - this.failedWithoutCopyAt < RETRY_AFTER_SECONDS * 1000) {
@@ -109,11 +117,13 @@ export class RevocationList {
     return this.view(nowMs);
   }
 
+  /** The current copy as callers see it: stale once past its freshness. */
   private view(nowMs: number): RevocationSnapshot {
     const current = this.current!;
     return { serials: current.serials, fetchedAt: current.fetchedAt, stale: current.stale || current.freshUntil <= nowMs };
   }
 
+  /** Downloads the list. It stays fresh for its Cache-Control max-age minus its Age, within the bounds above. */
   private async download(nowMs: number): Promise<Snapshot> {
     const response = await (this.options.fetch ?? fetch)(this.options.url ?? STATUS_URL, {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -136,6 +146,7 @@ export function normalizeSerial(serial: string): string {
   return serial.trim().toLowerCase().replace(/^0+(?=.)/, '');
 }
 
+/** Reads the copy kept in the store; `undefined` when there is none or it is unreadable. */
 function parseSnapshot(value: string | null): Snapshot | undefined {
   if (!value) return undefined;
   try {

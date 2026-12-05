@@ -1,3 +1,5 @@
+// Byte helpers: UTF-8, base64 and base64url, PEM, concatenation and comparison.
+
 const encoder = new TextEncoder();
 // ignoreBOM keeps a leading U+FEFF in the result, so two different byte strings never decode alike.
 const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -6,10 +8,12 @@ export function utf8(text: string): Uint8Array {
   return encoder.encode(text);
 }
 
+/** Strict UTF-8 decoding: throws on bytes that are not valid UTF-8. */
 export function utf8Decode(bytes: Uint8Array): string {
   return strictDecoder.decode(bytes);
 }
 
+/** A new array holding `parts` one after the other. */
 export function concatBytes(...parts: Uint8Array[]): Uint8Array {
   let length = 0;
   for (const part of parts) length += part.length;
@@ -58,8 +62,10 @@ export function base64UrlDecodeStrict(input: string): Uint8Array {
   return bytes;
 }
 
+/** Standard base64, padded. */
 export function base64Encode(bytes: Uint8Array): string {
   let binary = '';
+  // In chunks: spreading a large array into one fromCharCode call exceeds the argument limit.
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
@@ -67,6 +73,7 @@ export function base64Encode(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** Unpadded base64url (RFC 4648): the form of tokens, challenges and key identifiers. */
 export function base64UrlEncode(bytes: Uint8Array): string {
   return base64Encode(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

@@ -1,5 +1,8 @@
+// CBOR (RFC 8949) decoding, for App Attest's attestation and assertion objects.
+
 import { utf8Decode } from './bytes';
 
+/** A decoded item: maps become `Map` (keys keep their type), byte strings `Uint8Array`, text strings `string`. */
 export type CborValue =
   | number
   | string
@@ -10,6 +13,7 @@ export type CborValue =
   | CborValue[]
   | Map<string | number, CborValue>;
 
+/** Deepest nesting accepted; App Attest objects are a few levels deep. */
 const MAX_DEPTH = 16;
 
 /**
@@ -31,10 +35,12 @@ export function decodeCbor(bytes: Uint8Array): CborValue {
 function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: CborValue; end: number } {
   if (depth > MAX_DEPTH) throw new Error('CBOR: nesting too deep');
   if (offset >= bytes.length) throw new Error('CBOR: unexpected end');
+  // The initial byte: major type in the top 3 bits, additional information in the low 5.
   const initial = bytes[offset++];
   const major = initial >> 5;
   const info = initial & 0x1f;
 
+  // Major type 7: simple values 20-23 are false, true, null and undefined; 25-27 are floats.
   if (major === 7) {
     if (info === 20) return { value: false, end: offset };
     if (info === 21) return { value: true, end: offset };
@@ -43,6 +49,8 @@ function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: 
     throw new Error('CBOR: unsupported simple or float value');
   }
 
+  // The argument (a value, length or count): the additional information itself below 24;
+  // for 24-27, the next 1, 2, 4 or 8 bytes, big-endian; 31 means indefinite length.
   let argument: number;
   if (info < 24) {
     argument = info;
@@ -57,18 +65,19 @@ function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: 
   }
 
   switch (major) {
-    case 0:
+    case 0: // unsigned integer
       return { value: argument, end: offset };
-    case 1:
+    case 1: // negative integer, -1 - argument
       return { value: -1 - argument, end: offset };
-    case 2:
-    case 3: {
+    case 2: // byte string
+    case 3: { // text string (UTF-8)
       const end = offset + argument;
       if (end > bytes.length) throw new Error('CBOR: unexpected end');
       const slice = bytes.subarray(offset, end);
       return { value: major === 2 ? slice : utf8Decode(slice), end };
     }
-    case 4: {
+    case 4: { // array of `argument` items
+      // Every item takes at least one byte, so a larger count cannot fit in what is left.
       if (argument > bytes.length - offset) throw new Error('CBOR: unexpected end');
       const items: CborValue[] = [];
       for (let i = 0; i < argument; i++) {
@@ -78,7 +87,7 @@ function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: 
       }
       return { value: items, end: offset };
     }
-    case 5: {
+    case 5: { // map of `argument` key-value pairs
       if (argument > bytes.length - offset) throw new Error('CBOR: unexpected end');
       const map = new Map<string | number, CborValue>();
       for (let i = 0; i < argument; i++) {

@@ -1,3 +1,6 @@
+// App check tokens: short-lived JWTs, issued after an attestation or assertion and
+// verified on every API request with one signature check.
+
 import { AppCheckError } from './errors';
 import type { TokenKeys } from './token-keys';
 import { base64UrlDecodeStrict, base64UrlEncode, utf8, utf8Decode } from './util/bytes';
@@ -35,19 +38,28 @@ export type TokenSubject = Pick<VerifiedAppToken, 'platform' | 'appId' | 'device
   debug?: boolean;
 };
 
+/** A token's claims, with short names to keep tokens small. */
 interface JwtPayload {
+  /** The configured issuer. */
   iss: string;
+  /** `deviceId`. */
   sub: string;
   plat: Platform;
+  /** `appId`. */
   app: string;
   /** Proof-of-possession key, as in RFC 7800's `cnf`. */
   cnf: string;
+  /** Set for App Attest development-environment keys. */
   dev?: 1;
+  /** Set for debug tokens. */
   dbg?: 1;
+  /** Issued at, Unix seconds. */
   iat: number;
+  /** Expires at, Unix seconds. */
   exp: number;
 }
 
+/** Issued tokens are a few hundred characters; longer input is refused unparsed. */
 const MAX_TOKEN_LENGTH = 1024;
 
 /** Issues and verifies the JWTs (HS256 or ES256) that stand in for an attestation on every API request. */
@@ -61,6 +73,7 @@ export class TokenService {
     private readonly acceptDevelopment: boolean,
   ) {}
 
+  /** Signs a token for `subject`, valid for the configured lifetime from `nowSeconds`. */
   async issue(subject: TokenSubject, nowSeconds: number): Promise<{ token: string; expiresAt: number }> {
     const expiresAt = nowSeconds + this.ttlSeconds;
     const payload: JwtPayload = {

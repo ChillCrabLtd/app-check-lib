@@ -1,3 +1,6 @@
+// Request proofs: a signature by the token's device key over each API request (host,
+// method, path, time, nonce and body digest), so a token is useless off its device.
+
 import { parseAuthenticatorData } from './ios/authenticator-data';
 import { AppCheckError } from './errors';
 import type { VerifiedAppToken } from './token';
@@ -6,9 +9,11 @@ import { decodeCbor } from './util/cbor';
 import { importP256PublicKey, sha256, verifyEcdsa } from './util/crypto';
 import { ecdsaDerToRaw } from './util/der';
 
+/** Real proofs are a few hundred characters; longer input is refused unparsed. */
 const MAX_PROOF_LENGTH = 1024;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
+/** An API request whose proof `verifyProof` checks. */
 export interface ProofInput {
   /** The proof header value: `<timestamp>.<nonce>.<bodyDigest>.<signature>`. */
   proof: string | null | undefined;
@@ -20,6 +25,7 @@ export interface ProofInput {
    * requests for other hosts never reach it (whoever replays a proof also picks `Host`).
    */
   host?: string;
+  /** The HTTP method; any case. */
   method: string;
   /** Path and query string exactly as requested, e.g. `/api/orders?page=2`. */
   path: string;
@@ -33,9 +39,13 @@ export interface ProofInput {
 
 /** What one request proof signs. */
 export interface ProofMessageInput {
+  /** Brought into canonical form with `canonicalProofHost`. */
   host: string;
+  /** Upper-cased. */
   method: string;
+  /** Path and query string exactly as requested. */
   path: string;
+  /** Unix seconds on the server's clock. */
   timestamp: number | string;
   /** Random per request, base64url, 16 to 64 characters (clients send 16 random bytes). */
   nonce: string;
@@ -44,7 +54,9 @@ export interface ProofMessageInput {
 }
 
 export interface ProofCheckOptions {
+  /** Current time, Unix seconds. */
   nowSeconds: number;
+  /** How far the proof's timestamp may be from `nowSeconds`, either way. */
   maxAgeSeconds: number;
   /** When set, the proof must be signed for one of these (canonical form), whatever `input.host` says. */
   hosts?: readonly string[];

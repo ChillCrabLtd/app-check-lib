@@ -1,3 +1,6 @@
+// Every configuration option of `createAppCheck`, with its default, and the shapes of what
+// the exchange routes answer and `onEvent` receives.
+
 import type { KeyDescription, VerifiedBootState } from './android/key-attestation';
 import type {
   AppRecognitionVerdict,
@@ -12,6 +15,7 @@ import type { AppCheckErrorCode } from './errors';
 import type { AppCheckStore } from './store';
 import type { Platform } from './token';
 
+/** The options of `createAppCheck`. Configure `ios`, `android` or both; with neither, the service verifies tokens issued elsewhere. */
 export interface AppCheckConfig {
   /**
    * Secret(s) that sign challenges, and tokens (HS256) unless `tokenKeys` is set; at least
@@ -91,6 +95,7 @@ export interface AppCheckConfig {
   now?: () => number;
 }
 
+/** ES256 token keys; see `AppCheckConfig.tokenKeys`. */
 export interface TokenKeysConfig {
   /**
    * P-256 private key in unencrypted PKCS #8 PEM ("BEGIN PRIVATE KEY"), on the service
@@ -108,9 +113,11 @@ export interface TokenKeysConfig {
   publicKeys?: string[];
 }
 
+/** iOS: App Attest (`ios/attest`, then `ios/assert` to refresh). */
 export interface IosConfig {
   /** The 10-character App ID prefix (usually the Team ID). */
   teamId: string;
+  /** The app's bundle ID, or several; each makes an accepted App ID `<teamId>.<bundleId>`. Debug tokens name the first. */
   bundleId: string | string[];
   /**
    * Accept keys from the App Attest development environment (debug builds).
@@ -183,6 +190,7 @@ export interface IosAttestationContext {
  * Switching flows sends keys registered through the other one back to attest.
  */
 export interface AndroidConfig {
+  /** The app's package name, or several. Debug tokens name the first. */
   packageName: string | string[];
   /**
    * SHA-256 digests of the accepted app signing certificates, in hex (with or without
@@ -342,6 +350,7 @@ export interface AndroidAttestationContext {
   chainSerials: string[];
 }
 
+/** The exchange routes, relative to where the HTTP layer mounts them (e.g. `POST /app-check/<route>`). */
 export type AppCheckRoute =
   | 'challenge'
   | 'ios/attest'
@@ -351,15 +360,19 @@ export type AppCheckRoute =
   | 'android/assert'
   | 'debug';
 
+/** The outcome of one exchange, as `onEvent` receives it. */
 export interface AppCheckEvent {
   route: AppCheckRoute;
   platform?: Platform;
+  /** Whether the exchange succeeded and issued a token. */
   ok: boolean;
   /** Set when `ok` is false. */
   code?: AppCheckErrorCode;
   /** The specific failure reason. */
   reason?: string;
+  /** What was thrown, for logs. */
   error?: unknown;
+  /** As in `VerifiedAppToken`, when the exchange got that far. */
   deviceId?: string;
   appId?: string;
   /** iOS attestation extras, when the OS provides them. */
@@ -371,13 +384,17 @@ export interface AppCheckEvent {
   warning?: string;
 }
 
+/** The answer of the `challenge` route. */
 export interface ChallengeResponse {
+  /** Opaque: the app uses it exactly as received. */
   challenge: string;
   /** Seconds until the challenge expires. */
   expiresIn: number;
 }
 
+/** The answer of every route that issues a token. */
 export interface ExchangeResponse {
+  /** The app check token, for the `X-App-Check` header of API requests. */
   token: string;
   /** Seconds until the token expires. */
   expiresIn: number;
@@ -387,6 +404,7 @@ export interface ExchangeResponse {
   keyId?: string;
 }
 
+/** An HTTP answer for any framework to send: status, headers and a JSON body. */
 export interface AppCheckHttpResult {
   status: number;
   headers: Record<string, string>;

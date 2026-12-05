@@ -1,14 +1,21 @@
+// Play Integrity: decoding integrity tokens (locally with the Play Console response keys,
+// or through Google's API) and checking the verdict they carry against a policy.
+
 import { AppCheckError } from '../errors';
 import { base64Decode, base64UrlEncode, concatBytes, equalBytes, pemToDer, utf8, utf8Decode } from '../util/bytes';
 import { importEcPublicKey, sha256, src, verifyEcdsa } from '../util/crypto';
 
+/** `appIntegrity.appRecognitionVerdict`; see `PlayIntegrityConfig.appRecognition`. */
 export type AppRecognitionVerdict = 'PLAY_RECOGNIZED' | 'UNRECOGNIZED_VERSION' | 'UNEVALUATED';
+/** A label of `deviceIntegrity.deviceRecognitionVerdict`; see `PlayIntegrityConfig.deviceIntegrity`. */
 export type DeviceRecognitionLabel =
   | 'MEETS_BASIC_INTEGRITY'
   | 'MEETS_DEVICE_INTEGRITY'
   | 'MEETS_STRONG_INTEGRITY'
   | 'MEETS_VIRTUAL_INTEGRITY';
+/** `accountDetails.appLicensingVerdict`; see `PlayIntegrityConfig.requireLicensed`. */
 export type AppLicensingVerdict = 'LICENSED' | 'UNLICENSED' | 'UNEVALUATED';
+/** `environmentDetails.playProtectVerdict`; see `PlayIntegrityConfig.playProtect`. */
 export type PlayProtectVerdict = 'NO_ISSUES' | 'NO_DATA' | 'POSSIBLE_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK' | 'UNEVALUATED';
 
 /**
@@ -17,11 +24,13 @@ export type PlayProtectVerdict = 'NO_ISSUES' | 'NO_DATA' | 'POSSIBLE_RISK' | 'ME
  */
 export interface IntegrityVerdict {
   requestDetails?: {
+    /** The package that requested the token. */
     requestPackageName?: string;
     /** Classic requests: the nonce the app passed, base64url. */
     nonce?: string;
     /** Standard requests: the request hash the app passed. */
     requestHash?: string;
+    /** When the token was requested, Unix milliseconds. */
     timestampMillis?: string | number;
   };
   appIntegrity?: {
@@ -79,23 +88,31 @@ export interface PlayIntegrityGoogleApi {
 
 /** What a Play Integrity verdict must show, as `evaluateIntegrityVerdict` applies it. */
 export interface IntegrityVerdictPolicy {
+  /** Packages the verdict may be for. */
   packageNames: string[];
   /** The value the app put in `nonce` or `requestHash`: see `playIntegrityRequestHash`. */
   requestHash: string;
+  /** Accepted app signing certificate digests (SHA-256). */
   certificateDigests: Uint8Array[];
+  /** Accepted app recognition verdicts. */
   appRecognition: AppRecognitionVerdict[];
   /** Any of these labels is enough. */
   deviceIntegrity: DeviceRecognitionLabel[];
+  /** Require the LICENSED licensing verdict. */
   requireLicensed: boolean;
   /** When set, the Play Protect verdict must be one of these. */
   playProtect?: PlayProtectVerdict[];
+  /** Accept test responses configured in Play Console. */
   allowTestResponses: boolean;
+  /** Current time, Unix milliseconds. */
   nowMs: number;
   /** How old the verdict may be. */
   maxAgeMs: number;
+  /** Tolerated clock difference, in milliseconds. */
   clockSkewMs: number;
 }
 
+// Every known value of each verdict, to validate configuration and filter verdicts.
 export const APP_RECOGNITION_VERDICTS: readonly AppRecognitionVerdict[] = ['PLAY_RECOGNIZED', 'UNRECOGNIZED_VERSION', 'UNEVALUATED'];
 export const DEVICE_RECOGNITION_LABELS: readonly DeviceRecognitionLabel[] = [
   'MEETS_BASIC_INTEGRITY',
@@ -112,13 +129,19 @@ export const PLAY_PROTECT_VERDICTS: readonly PlayProtectVerdict[] = [
   'UNEVALUATED',
 ];
 
+/** Prefix of the hashed request binding (see `playIntegrityRequestHash`); the clients use the same one. */
 const BINDING_CONTEXT = 'app-check:play-integrity:v1\n';
+/** OAuth 2.0 scope that `decodeIntegrityToken` requires. */
 const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
+/** Google's OAuth 2.0 token endpoint, for service account keys that name none. */
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
+/** Base of `v1/<packageName>:decodeIntegrityToken`. */
 const DECODE_URL = 'https://playintegrity.googleapis.com/v1/';
+/** Timeout of each call to Google. */
 const FETCH_TIMEOUT_MS = 10_000;
 /** Access tokens are renewed this long before Google says they expire. */
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60 * 1000;
+/** Longest integrity token accepted; anything longer is refused before any decoding. */
 const MAX_TOKEN_LENGTH = 32_768;
 
 /**
@@ -144,8 +167,11 @@ export interface IntegrityTokenDecoder {
  * requests are encrypted with Google's own keys and can only be decoded by Google.
  */
 export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
+  /** Raw AES-256 key that unwraps each token's content encryption key. */
   private readonly decryptionKey: Uint8Array;
+  /** SubjectPublicKeyInfo of the key Google signs the app's tokens with. */
   private readonly verificationKey: Uint8Array;
+  /** Both keys, imported on first use. */
   private keys?: { unwrap: CryptoKey; verify: CryptoKey };
 
   constructor(keys: PlayIntegrityResponseKeys) {
@@ -167,6 +193,7 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
     this.verificationKey = verificationKey;
   }
 
+  /** Imports both keys once; a verification key that is not P-256 surfaces here as `misconfigured`. */
   private async importKeys(): Promise<{ unwrap: CryptoKey; verify: CryptoKey }> {
     if (this.keys) return this.keys;
     let verify: CryptoKey;
@@ -185,6 +212,8 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
   async decode(token: string): Promise<IntegrityVerdict> {
     const keys = await this.importKeys();
     const rejected = (reason: string) => new AppCheckError('attestation_rejected', `integrity token ${reason}`);
+    // JWE compact serialization, each part base64url:
+    // protected header . encrypted content key . IV . ciphertext . authentication tag
     const parts = token.length <= MAX_TOKEN_LENGTH ? token.trim().split('.') : [];
     if (parts.length !== 5) throw rejected('is not a JWE');
 
@@ -217,6 +246,8 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
       throw rejected('could not be decrypted with the configured decryption key');
     }
 
+    // JWS compact serialization: header . payload . signature, each base64url. An ES256
+    // signature is the raw r||s pair, and covers the first two parts as transmitted.
     const signed = jws.split('.');
     if (signed.length !== 3) throw rejected('does not contain a JWS');
     let payload: unknown;
@@ -241,9 +272,13 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
  */
 export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
   private readonly fetch: typeof fetch;
+  /** Set unless `getAccessToken` supplies the access tokens. */
   private readonly serviceAccount?: ServiceAccountKey;
+  /** The access token last obtained with the service account, and when to renew it (Unix ms). */
   private accessToken?: { value: string; renewAt: number };
+  /** A token exchange under way, which concurrent requests wait for. */
   private pendingToken?: Promise<string>;
+  /** The service account's private key, imported once. */
   private signingKey?: CryptoKey;
 
   constructor(
@@ -286,6 +321,7 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
     }
   }
 
+  /** An access token, and whether it came from the cache (a rejected cached token is worth one retry). */
   private async currentAccessToken(): Promise<{ value: string; cached: boolean }> {
     if (this.options.getAccessToken) {
       let value: string;
@@ -332,7 +368,7 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
           scope: PLAY_INTEGRITY_SCOPE,
           aud: tokenUri,
           iat: issuedAt,
-          exp: issuedAt + 3600,
+          exp: issuedAt + 3600, // Google accepts assertions valid for at most an hour
         }),
       ),
     );
@@ -355,6 +391,7 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
     return body.access_token;
   }
 
+  /** `fetch` with a timeout; a request that gets no answer becomes `provider_unavailable`. */
   private async call(url: string, init: RequestInit): Promise<Response> {
     try {
       return await this.fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
@@ -364,6 +401,7 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
   }
 }
 
+/** The service account key, given as the key file's JSON text or already parsed; `misconfigured` without one. */
 function parseServiceAccount(value: string | ServiceAccountKey | undefined): ServiceAccountKey {
   let account: unknown = value;
   if (typeof value === 'string') {

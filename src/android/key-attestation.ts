@@ -1,40 +1,68 @@
+// Android Keystore key attestation: validates the certificate chain of an attested key
+// and reads the attestation extension (KeyDescription) of its leaf certificate.
+// Extension schema: https://developer.android.com/privacy-and-security/security-key-attestation
+
 import { AttestationError } from '../ios/attestation';
 import { equalBytes, utf8Decode } from '../util/bytes';
 import { TAG, decodeBoolean, decodeSmallInteger, derChildren, expectTag, parseDer, type DerElement } from '../util/der';
 import { isSignedBy, parseCertificate, parseName, type Certificate } from '../util/x509';
 
+// OIDs are paths in a global naming tree; `decodeOid` explains the numbering.
+
+/**
+ * The key attestation extension, whose value is the KeyDescription. Under 1.3.6.1.4.1,
+ * IANA's private enterprise arc, 11129 is Google's enterprise number; Google assigned 2.1.17.
+ */
 const OID_KEY_DESCRIPTION = '1.3.6.1.4.1.11129.2.1.17';
+/** serialNumber attribute of a distinguished name (X.520 attribute types are 2.5.4.x). Names factory intermediates. */
 const OID_SERIAL_NUMBER = '2.5.4.5';
+/** commonName (CN) attribute, e.g. "Droid CA2". */
 const OID_COMMON_NAME = '2.5.4.3';
+/** organizationName (O) attribute: "Google LLC" on Google's CAs, "TEE" or "StrongBox" on RKP attestation certificates. */
 const OID_ORGANIZATION = '2.5.4.10';
 
+/** Where a key lives: in the Android OS (`software`), the TEE, or a StrongBox secure element. */
 export type SecurityLevel = 'software' | 'trusted-environment' | 'strongbox';
+/**
+ * Verified boot outcome: `verified` (locked bootloader, the manufacturer's OS),
+ * `self-signed` (locked, an OS signed with a user-installed key), `unverified`
+ * (unlocked bootloader: the OS can be anything), `failed` (verification failed).
+ */
 export type VerifiedBootState = 'verified' | 'self-signed' | 'unverified' | 'failed';
 
+/** Indexed by the ASN.1 ENUMERATED value: Software (0), TrustedEnvironment (1), StrongBox (2). */
 const SECURITY_LEVELS: SecurityLevel[] = ['software', 'trusted-environment', 'strongbox'];
+/** Indexed by the ENUMERATED value: Verified (0), SelfSigned (1), Unverified (2), Failed (3). */
 const BOOT_STATES: VerifiedBootState[] = ['verified', 'self-signed', 'unverified', 'failed'];
+/** KeyOrigin GENERATED: the key was created inside the secure hardware rather than imported. */
 const ORIGIN_GENERATED = 0;
 
-// AuthorizationList tag numbers.
+// AuthorizationList tag numbers. Each entry is `[n] EXPLICIT`, n being the KeyMint tag
+// number of the authorization it holds (Tag::ORIGIN is 702, and so on).
 const TAG_ORIGIN = 702;
 const TAG_ROOT_OF_TRUST = 704;
 const TAG_OS_VERSION = 705;
 const TAG_OS_PATCH_LEVEL = 706;
 const TAG_ATTESTATION_APPLICATION_ID = 709;
 
+/** The device's boot state, as the secure hardware observed it. */
 export interface RootOfTrust {
+  /** Identifies the key that verified the OS; what `selfSignedBootKeys` lists for self-signed systems. */
   verifiedBootKey: Uint8Array;
   /** True when the bootloader is locked. */
   deviceLocked: boolean;
   verifiedBootState: VerifiedBootState;
 }
 
+/** The app that created the key, as the Android OS reports it. */
 export interface AttestationApplicationId {
+  /** The packages sharing the app's UID, with their version codes (-1 when unreadable). */
   packages: Array<{ name: string; version: number }>;
   /** SHA-256 digests of the app's signing certificates. */
   signatureDigests: Uint8Array[];
 }
 
+/** The authorizations this library reads from one of the KeyDescription's two lists. */
 export interface AuthorizationList {
   /** 0 means the key was generated inside the secure hardware. */
   origin?: number;
@@ -48,9 +76,13 @@ export interface AuthorizationList {
 
 /** The parts of the key attestation extension this library evaluates. */
 export interface KeyDescription {
+  /** Version of the attestation schema, e.g. 400. */
   attestationVersion: number;
+  /** Where the attestation was produced. */
   attestationSecurityLevel: SecurityLevel;
+  /** Where the attested key is held. */
   keyMintSecurityLevel: SecurityLevel;
+  /** What the app passed to `setAttestationChallenge`. */
   attestationChallenge: Uint8Array;
   /** Asserted by the Android OS; only as trustworthy as the boot state. */
   softwareEnforced: AuthorizationList;
@@ -65,7 +97,9 @@ export interface KeyAttestationInput {
   roots: Certificate[];
   /** Serial numbers (lowercase hex or decimal) from Google's attestation status list. */
   revokedSerials: ReadonlySet<string>;
+  /** Current time, Unix milliseconds. */
   nowMs: number;
+  /** Tolerated clock difference when checking validity periods, in milliseconds. */
   clockSkewMs: number;
 }
 
@@ -192,7 +226,13 @@ export async function verifyKeyAttestation(input: KeyAttestationInput): Promise<
   };
 }
 
-/** As Google's reference verifier and CTS read it from the chain. */
+/**
+ * As Google's reference verifier and CTS read it from the chain. `path` is leaf first,
+ * without the root. RKP chains name the level in the organization (O) of the device's
+ * attestation certificate, `path[1]`. Factory chains, if they say anything, only mention
+ * StrongBox, in some attribute of `path[1]` or `path[2]` (e.g. title, 2.5.4.12, which some
+ * devices set to "TEE" or "StrongBox").
+ */
 function chainSecurityLevel(path: Certificate[], provisioning: 'factory' | 'remote'): SecurityLevel | undefined {
   try {
     if (provisioning === 'remote') {
@@ -210,6 +250,7 @@ function chainSecurityLevel(path: Certificate[], provisioning: 'factory' | 'remo
   return undefined;
 }
 
+/** A certificate serial number as the status list keys it: lowercase hex without leading zeros. */
 function serialHex(serial: Uint8Array): string {
   let hex = '';
   for (const byte of serial) hex += byte.toString(16).padStart(2, '0');
@@ -229,6 +270,23 @@ export function anySerialRevoked(serials: readonly string[], revokedSerials: Rea
   return serials.some((hex) => revokedSerials.has(hex));
 }
 
+/**
+ * Parses the DER value of the key attestation extension:
+ *
+ *     KeyDescription ::= SEQUENCE {
+ *       attestationVersion        INTEGER,         -- fields[0]
+ *       attestationSecurityLevel  SecurityLevel,   -- fields[1]
+ *       keyMintVersion            INTEGER,         -- fields[2], not used
+ *       keyMintSecurityLevel      SecurityLevel,   -- fields[3]
+ *       attestationChallenge      OCTET STRING,    -- fields[4]
+ *       uniqueId                  OCTET STRING,    -- fields[5], not used
+ *       softwareEnforced          AuthorizationList,
+ *       hardwareEnforced          AuthorizationList,
+ *       ...                                         -- later versions may append fields
+ *     }
+ *
+ * Throws when a field it reads is missing or malformed.
+ */
 export function parseKeyDescription(extensionValue: Uint8Array): KeyDescription {
   const fields = derChildren(expectTag(parseDer(extensionValue), TAG.SEQUENCE, 'KeyDescription').value);
   if (fields.length < 8) throw new Error('KeyDescription is incomplete');
@@ -242,12 +300,14 @@ export function parseKeyDescription(extensionValue: Uint8Array): KeyDescription 
   };
 }
 
+/** A SecurityLevel ENUMERATED, by name. */
 function securityLevel(element: DerElement): SecurityLevel {
   const level = SECURITY_LEVELS[decodeSmallInteger(expectTag(element, TAG.ENUMERATED, 'SecurityLevel'))];
   if (!level) throw new Error('unknown security level');
   return level;
 }
 
+/** Reads the authorizations this library uses from an AuthorizationList and skips the others. */
 function parseAuthorizationList(element: DerElement): AuthorizationList {
   const list: AuthorizationList = {};
   for (const entry of derChildren(expectTag(element, TAG.SEQUENCE, 'AuthorizationList').value)) {
@@ -263,6 +323,8 @@ function parseAuthorizationList(element: DerElement): AuthorizationList {
         list.osPatchLevel = patchLevel(decodeSmallInteger(parseDer(entry.value)));
         break;
       case TAG_ROOT_OF_TRUST: {
+        // SEQUENCE { verifiedBootKey OCTET STRING, deviceLocked BOOLEAN,
+        //            verifiedBootState ENUMERATED, verifiedBootHash OCTET STRING (when present) }
         const parts = derChildren(expectTag(parseDer(entry.value), TAG.SEQUENCE, 'RootOfTrust').value);
         const state = BOOT_STATES[decodeSmallInteger(expectTag(parts[2], TAG.ENUMERATED, 'verifiedBootState'))];
         if (!state) throw new Error('unknown verified boot state');
@@ -338,10 +400,13 @@ function patchLevel(value: number): number | undefined {
 export interface KeyAttestationPolicy {
   /** What the app passed to `setAttestationChallenge`. */
   challenge: Uint8Array;
+  /** The package the key must have been created by. */
   packageName: string;
   /** Accepted signing certificate digests. */
   certificateDigests: Uint8Array[];
+  /** Accepted verified boot states. */
   bootStates: VerifiedBootState[];
+  /** Refuse keys not held in StrongBox. */
   requireStrongBox: boolean;
   /**
    * `verifiedBootKey` values (SHA-256 of the OS signing key) accepted for the
