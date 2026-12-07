@@ -5,22 +5,12 @@ import type { TokenKeysConfig } from './config';
 import { AppCheckError } from './errors';
 import { base64UrlEncode, pemToDer, utf8 } from './util/bytes';
 import { type HmacKeyRing, sha256, src } from './util/crypto';
-import { TAG, decodeOid, derChildren, expectTag, parseDer, type DerElement } from './util/der';
+import { TAG, derChildren, expectTag, parseDer } from './util/der';
+import { EXPLICIT_CURVE_PARAMETERS, P256_ORDER, bigIntFromBytes, checkP256Algorithm, checkP256Point } from './util/p256';
 import { ecPointFromSpki } from './util/x509';
 
-/** id-ecPublicKey (ANSI X9.62): the algorithm of every EC key, whatever its curve. */
-const OID_EC_PUBLIC_KEY = '1.2.840.10045.2.1';
-/** prime256v1 (ANSI X9.62), also known as secp256r1 and NIST P-256. */
-const OID_P256 = '1.2.840.10045.3.1.7';
 /** Header of HS256 tokens; constant, as they name no key. */
 const HS256_HEADER = base64UrlEncode(utf8('{"alg":"HS256","typ":"JWT"}'));
-/** Error message for a key that spells out its curve parameters, which `hint` explains how to fix. */
-const EXPLICIT_PARAMETERS = 'explicit curve parameters';
-
-// P-256 (SEC 2): field prime, curve coefficient b (a = -3), and group order.
-const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
-const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
-const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 
 /**
  * How tokens are signed and checked. The algorithm comes from the configuration, never
@@ -98,15 +88,15 @@ export class EcTokenKeys implements TokenKeys {
     const signature = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, src(data)));
     // (r, n - s) verifies as well as (r, s); always issuing the low one gives every token one spelling.
     // The signature is r || s, 32 bytes each.
-    const s = toBigInt(signature.subarray(32));
-    if (s > N / 2n) signature.set(fromBigInt(N - s), 32);
+    const s = bigIntFromBytes(signature.subarray(32));
+    if (s > P256_ORDER / 2n) signature.set(fromBigInt(P256_ORDER - s), 32);
     return signature;
   }
 
   async verify(header: Record<string, unknown>, signature: Uint8Array, data: Uint8Array): Promise<boolean> {
     // `kid` only picks among the configured keys; a token cannot bring its own.
     const key = typeof header.kid === 'string' ? (await this.load()).verifying.get(header.kid) : undefined;
-    if (!key || signature.length !== 64 || toBigInt(signature.subarray(32)) > N / 2n) return false;
+    if (!key || signature.length !== 64 || bigIntFromBytes(signature.subarray(32)) > P256_ORDER / 2n) return false;
     return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, src(signature), src(data));
   }
 
@@ -169,18 +159,18 @@ function parsePkcs8(pem: string): Uint8Array {
     // PKCS #8 PrivateKeyInfo (RFC 5208): version 0, the algorithm, the key in an OCTET STRING.
     const [version, algorithm, key] = derChildren(expectTag(parseDer(der), TAG.SEQUENCE, 'PrivateKeyInfo').value);
     if (expectTag(version, TAG.INTEGER, 'version').value.join() !== '0') throw new Error('unsupported version');
-    checkP256(algorithm);
+    checkP256Algorithm(algorithm);
     // RFC 5915 ECPrivateKey: version 1, the scalar, optional parameters, optional public key.
     const [ecVersion, scalar, ...rest] = derChildren(
       expectTag(parseDer(expectTag(key, TAG.OCTET_STRING, 'privateKey').value), TAG.SEQUENCE, 'ECPrivateKey').value,
     );
     if (expectTag(ecVersion, TAG.INTEGER, 'version').value.join() !== '1') throw new Error('unsupported ECPrivateKey version');
-    const d = toBigInt(expectTag(scalar, TAG.OCTET_STRING, 'privateKey').value);
-    if (d < 1n || d >= N) throw new Error('private scalar out of range');
+    const d = bigIntFromBytes(expectTag(scalar, TAG.OCTET_STRING, 'privateKey').value);
+    if (d < 1n || d >= P256_ORDER) throw new Error('private scalar out of range');
     const publicKey = rest.find((element) => element.tag === 0xa1); // [1] publicKey
     if (publicKey) {
       const bits = expectTag(parseDer(publicKey.value), TAG.BIT_STRING, 'publicKey').value;
-      checkPoint(bits.subarray(1));
+      checkP256Point(bits.subarray(1));
     }
     return der;
   } catch (error) {
@@ -194,8 +184,8 @@ function parseSpki(pem: string, name: string): Uint8Array {
   try {
     const der = pemToDer(unescapeNewlines(pem));
     const [algorithm] = derChildren(expectTag(parseDer(der), TAG.SEQUENCE, 'SubjectPublicKeyInfo').value);
-    checkP256(algorithm);
-    checkPoint(ecPointFromSpki(der));
+    checkP256Algorithm(algorithm);
+    checkP256Point(ecPointFromSpki(der));
     return der;
   } catch (error) {
     throw new AppCheckError('misconfigured', `${name} must be a P-256 public key in SPKI PEM ("BEGIN PUBLIC KEY")${hint(error)}`, {
@@ -204,25 +194,9 @@ function parseSpki(pem: string, name: string): Uint8Array {
   }
 }
 
-/** The AlgorithmIdentifier must be id-ecPublicKey with the named curve P-256. */
-function checkP256(algorithm: DerElement | undefined): void {
-  const [type, curve] = derChildren(expectTag(algorithm, TAG.SEQUENCE, 'AlgorithmIdentifier').value);
-  if (decodeOid(expectTag(type, TAG.OID, 'algorithm').value) !== OID_EC_PUBLIC_KEY) throw new Error('not an EC key');
-  if (curve?.tag === TAG.SEQUENCE) throw new Error(EXPLICIT_PARAMETERS);
-  if (decodeOid(expectTag(curve, TAG.OID, 'curve').value) !== OID_P256) throw new Error('not a P-256 key');
-}
-
-/** An uncompressed point that lies on P-256: y² = x³ - 3x + b (mod p). */
-function checkPoint(point: Uint8Array): void {
-  if (point.length !== 65 || point[0] !== 0x04) throw new Error('not an uncompressed P-256 point');
-  const x = toBigInt(point.subarray(1, 33));
-  const y = toBigInt(point.subarray(33));
-  if (x >= P || y >= P || (y * y - (x * x * x - 3n * x + B)) % P !== 0n) throw new Error('point is not on P-256');
-}
-
 /** Advice appended to the `misconfigured` message for errors that have one. */
 function hint(error: unknown): string {
-  return error instanceof Error && error.message === EXPLICIT_PARAMETERS
+  return error instanceof Error && error.message === EXPLICIT_CURVE_PARAMETERS
     ? '; this key spells out the curve parameters: generate it with `-pkeyopt ec_param_enc:named_curve`'
     : '';
 }
@@ -230,13 +204,6 @@ function hint(error: unknown): string {
 /** Multi-line values stored in a single-line environment variable often arrive with `\n` escapes. */
 function unescapeNewlines(pem: string): string {
   return pem.replace(/\\n/g, '\n');
-}
-
-/** Big-endian unsigned bytes as a bigint. */
-function toBigInt(bytes: Uint8Array): bigint {
-  let value = 0n;
-  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
-  return value;
 }
 
 /** A bigint below 2^256 as 32 big-endian bytes. */

@@ -142,7 +142,7 @@ export interface IosConfig {
    * (4 = App Store, 2 = TestFlight, 3 = development signing, 5 = ad hoc/enterprise).
    * OS versions that predate the field are rejected, so leave unset unless you need it.
    * Also applies to keys registered earlier: a key whose category is no longer listed
-   * gets `unknown_key` at its next refresh and must attest again.
+   * gets `reattestation_required` at its next refresh.
    */
   allowedValidationCategories?: number[];
   /**
@@ -276,7 +276,11 @@ export interface KeyAttestationConfig {
 export interface PlayIntegrityConfig {
   /** Play Console → App integrity → Play Integrity API → Response encryption: "Manage and download my response encryption keys". */
   responseKeys?: PlayIntegrityResponseKeys;
-  /** Decode through Google's server, with the service account of the Cloud project linked in Play Console. */
+  /**
+   * Decode through Google's server, with the service account of the Cloud project linked in Play Console.
+   * Each decode counts against a daily quota, and callers reach it before anything proves they are the
+   * app: see `maxDecodesPerMinute` in `PlayIntegrityGoogleApi` for what protects the quota.
+   */
   googleApi?: PlayIntegrityGoogleApi;
   /**
    * Accepted `appRecognitionVerdict` values. Default `['PLAY_RECOGNIZED']`: the exact

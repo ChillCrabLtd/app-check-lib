@@ -4,6 +4,7 @@
 // (plus one store write per request with `oneTimeProofs`).
 
 import {
+  BOOT_STATES,
   anySerialRevoked,
   evaluateKeyDescription,
   verifyKeyAttestation,
@@ -462,13 +463,18 @@ class AppCheckService implements AppCheck {
     } catch (error) {
       throw new AppCheckError('misconfigured', 'ios.rootCertificate could not be parsed', { cause: error });
     }
+    const categories = ios.allowedValidationCategories;
+    const isCategory = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+    if (categories !== undefined && !(Array.isArray(categories) && categories.length > 0 && categories.every(isCategory))) {
+      throw new AppCheckError('misconfigured', 'ios.allowedValidationCategories must list validation categories, e.g. [4]');
+    }
     return {
       appIds: bundleIds.map((bundleId) => `${ios.teamId}.${bundleId}`),
       allowDevelopment: ios.allowDevelopment ?? false,
       keyTtlSeconds: seconds(ios.keyTtlSeconds, 90 * DAY_SECONDS, 'ios.keyTtlSeconds'),
       reattestAfterSeconds:
         ios.reattestAfterSeconds === undefined ? undefined : seconds(ios.reattestAfterSeconds, 0, 'ios.reattestAfterSeconds'),
-      allowedValidationCategories: ios.allowedValidationCategories,
+      allowedValidationCategories: categories,
       root,
       check: hook(ios.checkAttestation, 'ios.checkAttestation'),
     };
@@ -583,9 +589,10 @@ class AppCheckService implements AppCheck {
         { platform: 'ios', appId: attested.appId, deviceId, proofKey: proofKeyOf(attested.publicKey), development },
         now,
       );
-      // A key can only be attested once on the device, so an existing record means this is a
-      // retry of the same attestation. Keep the record: overwriting would reset its counter.
-      if ((await store.get(deviceId)) === null) {
+      await this.useChallenge(challenge, now, async () => {
+        // A key can only be attested once on the device, so an existing record means this is a
+        // retry of the same attestation. Keep the record: overwriting would reset its counter.
+        if ((await store.get(deviceId)) !== null) return;
         const record: IosKeyRecord = {
           pk: base64UrlEncode(attested.publicKey),
           c: 0,
@@ -595,8 +602,7 @@ class AppCheckService implements AppCheck {
           vc: category,
         };
         await store.put(deviceId, JSON.stringify(record), { ttlSeconds: ios.keyTtlSeconds });
-      }
-      await this.consumeChallenge(challenge, now);
+      });
       return { response, event: { deviceId, appId: attested.appId, extensions: attested.extensions } };
     });
   }
@@ -610,17 +616,17 @@ class AppCheckService implements AppCheck {
       const deviceId = `ios:${base64UrlEncode(decodeField(input.keyId, 'keyId'))}`;
 
       const record = parseRecord<IosKeyRecord>(await store.get(deviceId));
-      const development = record?.dev === 1;
+      if (!record || !ios.appIds.includes(record.app)) {
+        throw new AppCheckError('unknown_key', 'no App Attest key is registered under this keyId');
+      }
+      // The policy may have been tightened since the key was attested.
+      const development = record.dev === 1;
+      if (development && !ios.allowDevelopment) {
+        throw new AppCheckError('reattestation_required', 'development-environment keys are no longer accepted');
+      }
       const categories = ios.allowedValidationCategories;
-      // Also covers config changes since attestation: a removed bundle ID, a development
-      // key after allowDevelopment was switched off, or a narrower set of validation categories.
-      if (
-        !record ||
-        !ios.appIds.includes(record.app) ||
-        (development && !ios.allowDevelopment) ||
-        (categories && (record.vc === undefined || !categories.includes(record.vc)))
-      ) {
-        throw new AppCheckError('unknown_key', 'no usable App Attest key is registered under this keyId');
+      if (categories && (record.vc === undefined || !categories.includes(record.vc))) {
+        throw new AppCheckError('reattestation_required', `validation category ${record.vc ?? 'missing'} is no longer accepted`);
       }
       if (ios.reattestAfterSeconds !== undefined && !(now - record.at < ios.reattestAfterSeconds)) {
         throw new AppCheckError('reattestation_required', 'App Attest key is due for a new attestation');
@@ -638,8 +644,9 @@ class AppCheckService implements AppCheck {
         now,
       );
       // Persisting the counter also slides the key's expiry forward.
-      await store.put(deviceId, JSON.stringify({ ...record, c: asserted.counter }), { ttlSeconds: ios.keyTtlSeconds });
-      await this.consumeChallenge(challenge, now);
+      await this.useChallenge(challenge, now, () =>
+        store.put(deviceId, JSON.stringify({ ...record, c: asserted.counter }), { ttlSeconds: ios.keyTtlSeconds }),
+      );
       return { response, event: { deviceId, appId: record.app, extensions: asserted.extensions } };
     });
   }
@@ -710,8 +717,9 @@ class AppCheckService implements AppCheck {
         pl: patchLevel,
       };
       // The record expires when the key is due for re-attestation.
-      await store.put(deviceId, JSON.stringify(record), { ttlSeconds: policy.reattestAfterSeconds });
-      await this.consumeChallenge(challenge, now);
+      await this.useChallenge(challenge, now, () =>
+        store.put(deviceId, JSON.stringify(record), { ttlSeconds: policy.reattestAfterSeconds }),
+      );
       return {
         response: { ...response, keyId },
         event: { deviceId, appId: packageName, warning: staleWarning(status, this.now()) },
@@ -793,8 +801,9 @@ class AppCheckService implements AppCheck {
         pp: verdict.environmentDetails?.playProtectVerdict,
         ...(hardware ? { hw: 1, ...hardwareRecordFields(hardware.attested) } : {}),
       };
-      await store.put(deviceId, JSON.stringify(record), { ttlSeconds: integrity.reattestAfterSeconds });
-      await this.consumeChallenge(challenge, now);
+      await this.useChallenge(challenge, now, () =>
+        store.put(deviceId, JSON.stringify(record), { ttlSeconds: integrity.reattestAfterSeconds }),
+      );
       return { response: { ...response, keyId }, event: { deviceId, appId, warning: staleWarning(hardware?.status, this.now()) } };
     });
   }
@@ -855,7 +864,7 @@ class AppCheckService implements AppCheck {
         { platform: 'android', appId: record.app, deviceId, proofKey: proofKeyOf(base64Decode(record.pk)), development: false },
         now,
       );
-      await this.consumeChallenge(challenge, now);
+      await this.useChallenge(challenge, now);
       return { response, event: { deviceId, appId: record.app, warning } };
     });
   }
@@ -1077,7 +1086,7 @@ class AppCheckService implements AppCheck {
     return this.store;
   }
 
-  /** Verifies a challenge and, with `oneTimeChallenges`, that it is unused. `consumeChallenge` marks it used. */
+  /** Verifies a challenge and, with `oneTimeChallenges`, that it is unused. `useChallenge` marks it used. */
   private async checkChallenge(challenge: string, nowSeconds: number): Promise<VerifiedChallenge> {
     if (typeof challenge !== 'string') throw new AppCheckError('invalid_request', 'challenge is required');
     const verified = await this.requireChallenges().verify(challenge, nowSeconds);
@@ -1087,12 +1096,25 @@ class AppCheckService implements AppCheck {
     return verified;
   }
 
-  /** Marks a challenge used. Called only once verification passed, so a failed attempt can be retried. */
-  private async consumeChallenge(challenge: VerifiedChallenge, nowSeconds: number): Promise<void> {
-    if (!this.oneTimeChallenges) return;
-    const ttlSeconds = Math.max(1, challenge.expiresAt - nowSeconds + this.clockSkewSeconds);
-    if (!(await this.addOnce(`challenge:${challenge.id}`, ttlSeconds))) {
-      throw new AppCheckError('invalid_challenge', 'challenge was already used');
+  /**
+   * Marks a challenge used, then runs `write`, which stores what the exchange established.
+   * Called once the exchange is verified and its token signed, so a failed attempt can be
+   * retried with the same challenge. Of several requests with one challenge, only the one
+   * that marks it gets to write and to answer with a token; the others throw here. When
+   * `write` fails the mark is taken back, so that the client's retry still goes through.
+   */
+  private async useChallenge(challenge: VerifiedChallenge, nowSeconds: number, write?: () => Promise<void>): Promise<void> {
+    if (this.oneTimeChallenges) {
+      const ttlSeconds = Math.max(1, challenge.expiresAt - nowSeconds + this.clockSkewSeconds);
+      if (!(await this.addOnce(`challenge:${challenge.id}`, ttlSeconds))) {
+        throw new AppCheckError('invalid_challenge', 'challenge was already used');
+      }
+    }
+    try {
+      await write?.();
+    } catch (error) {
+      if (this.oneTimeChallenges) await this.requireStore().delete(`challenge:${challenge.id}`).catch(() => undefined);
+      throw error;
     }
   }
 
@@ -1360,7 +1382,14 @@ function revocationList(value: unknown, name: string): RevocationList | undefine
   if (value !== undefined && (value === null || typeof value !== 'object')) {
     throw new AppCheckError('misconfigured', `${name} must be false or an object`);
   }
-  return new RevocationList(value as { fetch?: typeof fetch; url?: string } | undefined);
+  const options = value as { fetch?: typeof fetch; url?: string } | undefined;
+  if (options?.url !== undefined && !(typeof options.url === 'string' && /^https?:$/.test(URL.parse(options.url)?.protocol ?? ''))) {
+    throw new AppCheckError('misconfigured', `${name}.url must be an http(s) URL`);
+  }
+  if (options?.fetch !== undefined && typeof options.fetch !== 'function') {
+    throw new AppCheckError('misconfigured', `${name}.fetch must be a function`);
+  }
+  return new RevocationList(options);
 }
 
 /**
@@ -1440,6 +1469,9 @@ function resolveBootPolicy(
   name: string,
 ): { bootStates: VerifiedBootState[]; selfSignedBootKeys: Uint8Array[]; acceptedBootKeys: Set<string> } {
   const bootStates = config.bootStates ?? ['verified'];
+  if (!Array.isArray(bootStates) || bootStates.length === 0 || bootStates.some((state) => !BOOT_STATES.includes(state))) {
+    throw new AppCheckError('misconfigured', `${name}.bootStates accepts ${BOOT_STATES.join(', ')}`);
+  }
   const selfSignedBootKeys = (config.selfSignedBootKeys ?? []).map((key) => decodeDigest(key, `${name}.selfSignedBootKeys`));
   if (bootStates.includes('self-signed') && selfSignedBootKeys.length === 0) {
     throw new AppCheckError(

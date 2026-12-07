@@ -2,7 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { evaluateKeyDescription, verifyKeyAttestation } from '../src/android/key-attestation';
 import { GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM } from '../src/android/roots';
-import { MemoryStore, createAppCheck, type AndroidConfig, type AppCheckConfig, type KeyAttestationConfig, type AppCheckEvent, type VerifiedBootState } from '../src/index';
+import { MemoryStore, createAppCheck, type AndroidConfig, type AppCheckConfig, type AppCheckStore, type KeyAttestationConfig, type AppCheckEvent, type VerifiedBootState } from '../src/index';
 import { base64Decode, base64Encode, pemToDer, utf8 } from '../src/util/bytes';
 import { parseCertificate } from '../src/util/x509';
 import { createFakeKeystore, type FakeKeystore } from './helpers';
@@ -193,6 +193,44 @@ describe('Android key attestation flow', () => {
     const next = await challengeOf(appCheck);
     const refreshed = await appCheck.assertAndroid({ keyId: attested.keyId!, challenge: next, signature: await key.sign(next) });
     expect((await appCheck.verifyToken(refreshed.token)).proofKey).toBe(token.proofKey);
+  });
+
+  it('registers one key per challenge, even when several arrive at once', async () => {
+    const { appCheck, store } = setup();
+    const challenge = await challengeOf(appCheck);
+    const keys = [await keystore.createKey({ challenge, signatureDigest: DIGEST }), await keystore.createKey({ challenge, signatureDigest: DIGEST })];
+    const results = await Promise.allSettled(
+      keys.map(async (key) => appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })),
+    );
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code: 'invalid_challenge' } });
+
+    const loser = keys[results.findIndex((result) => result.status === 'rejected')];
+    const keyId = Buffer.from(await crypto.subtle.digest('SHA-256', loser.spki as Uint8Array<ArrayBuffer>)).toString('base64url');
+    expect(await store.get(`android:${keyId}`)).toBeNull();
+    const next = await challengeOf(appCheck);
+    await expect(appCheck.assertAndroid({ keyId, challenge: next, signature: await loser.sign(next) })).rejects.toMatchObject({ code: 'unknown_key' });
+  });
+
+  it('keeps the challenge usable when the key cannot be stored', async () => {
+    const memory = new MemoryStore();
+    let failures = 1;
+    const flaky: AppCheckStore = {
+      get: (key) => memory.get(key),
+      add: (key, value, options) => memory.add(key, value, options),
+      delete: (key) => memory.delete(key),
+      put: async (key, value, options) => {
+        if (key.startsWith('android:') && failures-- > 0) throw new Error('store is down');
+        return memory.put(key, value, options);
+      },
+    };
+    const { appCheck } = setup({}, { store: flaky });
+    const challenge = await challengeOf(appCheck);
+    const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+    const input = { challenge, certificateChain: key.chain, signature: await key.sign(challenge) };
+    await expect(appCheck.attestAndroidKeyAttestation(input)).rejects.toMatchObject({ code: 'internal_error' });
+    await expect(appCheck.attestAndroidKeyAttestation(input)).resolves.toBeDefined();
+    await expect(appCheck.attestAndroidKeyAttestation(input)).rejects.toMatchObject({ code: 'invalid_challenge' });
   });
 
   it('accepts factory-provisioned chains with expired attestation certificates, but not expired RKP ones', async () => {
@@ -585,6 +623,29 @@ describe('Android key attestation flow', () => {
       expect(calls).toBe(2);
     });
 
+    it('downloads once for concurrent requests that have no copy yet', async () => {
+      for (const fail of [false, true]) {
+        let calls = 0;
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const fetcher = (async () => {
+          calls++;
+          await gate; // every request arrives while the first download is under way
+          return fail ? new Response('unavailable', { status: 503 }) : Response.json({ entries: {} });
+        }) as unknown as typeof fetch;
+        const { appCheck } = setup({ revocationList: { fetch: fetcher } });
+        const concurrent = Promise.allSettled(Array.from({ length: 10 }, () => attempt(appCheck)));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        release();
+        const results = await concurrent;
+        expect(calls).toBe(1);
+        // When that one download fails, each of them is refused.
+        for (const result of results) {
+          expect(result).toMatchObject(fail ? { status: 'rejected', reason: { code: 'provider_unavailable' } } : { status: 'fulfilled' });
+        }
+      }
+    });
+
     it('recovers from a download that never settles, and backs off when it has no copy', async () => {
       let calls = 0;
       let hang = true;
@@ -788,6 +849,19 @@ describe('Android key attestation flow', () => {
     expect(() => createAppCheck({ secret: SECRET, store: new MemoryStore(), android: androidConfig({ ...android, rootCertificates: ['nope'] }) })).toThrow(
       /rootCertificates/,
     );
+    const misconfigured = (keyAttestation: KeyAttestationConfig, message: RegExp) =>
+      expect(() => createAppCheck({ secret: SECRET, store: new MemoryStore(), android: { ...android, keyAttestation } })).toThrow(
+        expect.objectContaining({ code: 'misconfigured', message: expect.stringMatching(message) }),
+      );
+    misconfigured({ bootStates: ['verifed' as never] }, /bootStates accepts verified, self-signed, unverified, failed/);
+    misconfigured({ bootStates: [] }, /bootStates/);
+    misconfigured({ bootStates: 'verified' as never }, /bootStates/);
+    misconfigured({ revocationList: { url: 'nope' } }, /revocationList\.url/);
+    misconfigured({ revocationList: { url: 'file:///etc/status.json' } }, /revocationList\.url/);
+    misconfigured({ revocationList: { fetch: 'fetch' as never } }, /revocationList\.fetch/);
+    expect(() =>
+      createAppCheck({ secret: SECRET, store: new MemoryStore(), android: { ...android, keyAttestation: { revocationList: { url: 'https://status.example/list' } } } }),
+    ).not.toThrow();
     // With the defaults, the real Google roots and status list are used.
     expect(() => createAppCheck({ secret: SECRET, store: new MemoryStore(), android: androidConfig(android) })).not.toThrow();
     // Exactly one flow: neither, or both, is refused.

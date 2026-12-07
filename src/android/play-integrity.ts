@@ -4,6 +4,9 @@
 import { AppCheckError } from '../errors';
 import { base64Decode, base64UrlEncode, concatBytes, equalBytes, pemToDer, utf8, utf8Decode } from '../util/bytes';
 import { importEcPublicKey, sha256, src, verifyEcdsa } from '../util/crypto';
+import { TAG, decodeOid, derChildren, expectTag, parseDer } from '../util/der';
+import { checkP256Algorithm, checkP256Point } from '../util/p256';
+import { ecPointFromSpki } from '../util/x509';
 
 /** `appIntegrity.appRecognitionVerdict`; see `PlayIntegrityConfig.appRecognition`. */
 export type AppRecognitionVerdict = 'PLAY_RECOGNIZED' | 'UNRECOGNIZED_VERSION' | 'UNEVALUATED';
@@ -82,6 +85,20 @@ export interface PlayIntegrityGoogleApi {
    * scope, e.g. from `google-auth-library` or workload identity. Takes precedence over `serviceAccount`.
    */
   getAccessToken?: () => Promise<string>;
+  /**
+   * The most `decodeIntegrityToken` calls this instance makes per minute, as a whole number.
+   * Attestations beyond it get `provider_unavailable` with a `Retry-After`, and Google is
+   * not called. Unset by default: no limit.
+   *
+   * Decodes have a daily quota of their own at Google (10,000 by default), and a request
+   * reaches the decode with nothing but a challenge and a key of its own making.
+   * This cap bounds how fast one instance can spend the quota; it cannot tell genuine
+   * apps from other callers. What keeps other callers from the quota is
+   * `playIntegrity.hardwareKey` (the certificate chain is checked before the decode), a
+   * rate limit per client on the `android/play-integrity` route, or `responseKeys`, which
+   * decodes without calling Google.
+   */
+  maxDecodesPerMinute?: number;
   /** Override for tests or custom egress. Defaults to the global `fetch`. */
   fetch?: typeof fetch;
 }
@@ -143,6 +160,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60 * 1000;
 /** Longest integrity token accepted; anything longer is refused before any decoding. */
 const MAX_TOKEN_LENGTH = 32_768;
+/** rsaEncryption (PKCS #1, RFC 8017): the algorithm of the key in a service account file. */
+const OID_RSA_ENCRYPTION = '1.2.840.113549.1.1.1';
 
 /**
  * The value an app passes as the Play Integrity `nonce` (classic request) or
@@ -186,14 +205,19 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
     if (!decryptionKey || decryptionKey.length !== 32) {
       throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys.decryptionKey must be a base64 AES-256 key');
     }
-    if (!verificationKey || verificationKey.length < 64) {
-      throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys.verificationKey must be a base64 EC public key');
+    const invalidVerificationKey = (cause?: unknown) =>
+      new AppCheckError('misconfigured', 'playIntegrity.responseKeys.verificationKey must be a base64 EC P-256 public key', { cause });
+    if (!verificationKey) throw invalidVerificationKey();
+    try {
+      checkP256PublicKey(verificationKey);
+    } catch (error) {
+      throw invalidVerificationKey(error);
     }
     this.decryptionKey = decryptionKey;
     this.verificationKey = verificationKey;
   }
 
-  /** Imports both keys once; a verification key that is not P-256 surfaces here as `misconfigured`. */
+  /** Imports both keys once. A verification key that passed the constructor's checks and still cannot be imported is `misconfigured`. */
   private async importKeys(): Promise<{ unwrap: CryptoKey; verify: CryptoKey }> {
     if (this.keys) return this.keys;
     let verify: CryptoKey;
@@ -280,12 +304,18 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
   private pendingToken?: Promise<string>;
   /** The service account's private key, imported once. */
   private signingKey?: CryptoKey;
+  /** With `maxDecodesPerMinute`: the decodes that may still be made, and when that was last brought up to date (Unix ms). */
+  private budget?: { decodes: number; at: number };
 
   constructor(
     private readonly options: PlayIntegrityGoogleApi,
     private readonly now: () => number,
   ) {
     this.fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    const limit = options.maxDecodesPerMinute;
+    if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 1)) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.googleApi.maxDecodesPerMinute must be a whole number, at least 1');
+    }
     if (!options.getAccessToken) {
       this.serviceAccount = parseServiceAccount(options.serviceAccount);
     }
@@ -296,6 +326,7 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
       throw new AppCheckError('invalid_request', 'packageName is required when several packages are configured');
     }
     if (token.length > MAX_TOKEN_LENGTH) throw new AppCheckError('attestation_rejected', 'integrity token is too long');
+    this.spendDecode();
     const url = `${DECODE_URL}${encodeURIComponent(packageName)}:decodeIntegrityToken`;
     for (let attempt = 0; ; attempt++) {
       const { value, cached } = await this.currentAccessToken();
@@ -319,6 +350,26 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
       }
       throw googleError(response, body, 'decodeIntegrityToken');
     }
+  }
+
+  /**
+   * Takes one decode from the `maxDecodesPerMinute` budget, or throws `provider_unavailable`
+   * saying when the next one is due. The budget refills evenly, `maxDecodesPerMinute` a
+   * minute, and never holds more than that many.
+   */
+  private spendDecode(): void {
+    const limit = this.options.maxDecodesPerMinute;
+    if (limit === undefined) return;
+    const now = this.now();
+    const budget = (this.budget ??= { decodes: limit, at: now });
+    budget.decodes = Math.min(limit, budget.decodes + (Math.max(0, now - budget.at) * limit) / 60_000);
+    budget.at = now;
+    if (budget.decodes < 1) {
+      throw new AppCheckError('provider_unavailable', 'maxDecodesPerMinute is reached; decodeIntegrityToken was not called', {
+        retryAfterSeconds: Math.max(1, Math.ceil(((1 - budget.decodes) * 60) / limit)),
+      });
+    }
+    budget.decodes -= 1;
   }
 
   /** An access token, and whether it came from the cache (a rejected cached token is worth one retry). */
@@ -418,7 +469,38 @@ function parseServiceAccount(value: string | ServiceAccountKey | undefined): Ser
       'playIntegrity.googleApi needs serviceAccount (the key file JSON, with client_email and private_key) or getAccessToken',
     );
   }
+  try {
+    checkRsaPrivateKey(pemToDer(candidate.private_key));
+  } catch (error) {
+    throw new AppCheckError('misconfigured', 'playIntegrity.googleApi.serviceAccount.private_key is not an RSA PKCS #8 key', {
+      cause: error,
+    });
+  }
   return { client_email: candidate.client_email, private_key: candidate.private_key, token_uri: candidate.token_uri };
+}
+
+/**
+ * Throws unless `der` is the SubjectPublicKeyInfo of a P-256 key. An uncompressed point
+ * must lie on the curve; a compressed one (33 octets) is left to the key import.
+ */
+function checkP256PublicKey(der: Uint8Array): void {
+  const [algorithm] = derChildren(expectTag(parseDer(der), TAG.SEQUENCE, 'SubjectPublicKeyInfo').value);
+  checkP256Algorithm(algorithm);
+  const point = ecPointFromSpki(der);
+  const compressed = point.length === 33 && (point[0] === 0x02 || point[0] === 0x03);
+  if (!compressed) checkP256Point(point);
+}
+
+/**
+ * Throws unless `der` has the shape of a PKCS #8 PrivateKeyInfo (RFC 5208) holding an RSA
+ * key: `SEQUENCE { version, AlgorithmIdentifier { rsaEncryption }, privateKey OCTET STRING }`.
+ */
+function checkRsaPrivateKey(der: Uint8Array): void {
+  const [version, algorithm, key] = derChildren(expectTag(parseDer(der), TAG.SEQUENCE, 'PrivateKeyInfo').value);
+  expectTag(version, TAG.INTEGER, 'version');
+  const [type] = derChildren(expectTag(algorithm, TAG.SEQUENCE, 'AlgorithmIdentifier').value);
+  if (decodeOid(expectTag(type, TAG.OID, 'algorithm').value) !== OID_RSA_ENCRYPTION) throw new Error('not an RSA key');
+  expectTag(key, TAG.OCTET_STRING, 'privateKey');
 }
 
 /** Maps a failed Google API response to the error this library reports for it. */

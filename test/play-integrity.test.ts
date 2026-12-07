@@ -641,6 +641,43 @@ describe('Play Integrity, decoded by Google', () => {
     await expect((await attest(badKey, { edit: standard, token: refused.token })).result).rejects.toMatchObject({ code: 'misconfigured' });
   });
 
+  it('stops calling Google once maxDecodesPerMinute is spent, and resumes as the minute passes', async () => {
+    const google = fakeGoogle();
+    const decodes = () => google.calls.filter((call) => call.startsWith('playintegrity')).length;
+    const service = build({ responseKeys: undefined, googleApi: { serviceAccount, fetch: google.fetch, maxDecodesPerMinute: 2 } });
+    const started = clock;
+    try {
+      // Whatever the token: one that Google refuses spends the budget like any other.
+      const forged = async () => {
+        const key = await createDeviceKey();
+        const { challenge } = await service.createChallenge();
+        const input = { challenge, integrityToken: 'forged', publicKey: key.publicKey, signature: await key.sign(challenge) };
+        return service.attestAndroidPlayIntegrity(input).catch((error) => error);
+      };
+      expect(await forged()).toMatchObject({ code: 'attestation_rejected' });
+      expect(await forged()).toMatchObject({ code: 'attestation_rejected' });
+      for (let i = 0; i < 5; i++) {
+        const refused = await forged();
+        expect(refused).toMatchObject({ code: 'provider_unavailable', status: 503, message: expect.stringContaining('maxDecodesPerMinute') });
+        expect(service.errorResult(refused).headers['retry-after']).toBe('30');
+      }
+      expect(decodes()).toBe(2);
+
+      clock += 30_000; // half a minute buys one of the two back
+      await expect((await attest(service, { edit: standard, token: google.token })).result).resolves.toBeDefined();
+      expect(await forged()).toMatchObject({ code: 'provider_unavailable' });
+      expect(decodes()).toBe(3);
+
+      clock += 3600_000; // a long quiet period saves up no more than a minute's worth
+      expect(await forged()).toMatchObject({ code: 'attestation_rejected' });
+      expect(await forged()).toMatchObject({ code: 'attestation_rejected' });
+      expect(await forged()).toMatchObject({ code: 'provider_unavailable' });
+      expect(decodes()).toBe(5);
+    } finally {
+      clock = started;
+    }
+  });
+
   it('needs to know the package when several are configured', async () => {
     const google = fakeGoogle();
     const service = build(
@@ -737,6 +774,30 @@ describe('Choosing the Android flow', () => {
     misconfigured({ googleApi: { serviceAccount: '{}' } });
     misconfigured({ googleApi: { getAccessToken: async () => 'x' } }); // and responseKeys: two ways to decode
     misconfigured({ responseKeys: { decryptionKey: 'AAAA', verificationKey: play.responseKeys.verificationKey } });
+    // Keys of the wrong kind, which only an import or the first request would otherwise show.
+    const p384 = generateKeyPairSync('ec', { namedCurve: 'P-384' }).publicKey.export({ type: 'spki', format: 'der' });
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' });
+    const offCurve = Buffer.from(play.responseKeys.verificationKey, 'base64');
+    offCurve[offCurve.length - 1] ^= 1;
+    for (const verificationKey of [
+      p384.toString('base64'),
+      rsa.toString('base64'),
+      offCurve.toString('base64'),
+      play.responseKeys.verificationKey.slice(0, 80),
+      'AAAA',
+    ]) {
+      misconfigured({ responseKeys: { decryptionKey: play.responseKeys.decryptionKey, verificationKey } });
+    }
+    const ecPrivateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const pkcs1 = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+    for (const private_key of ['not a key', ecPrivateKey, pkcs1]) {
+      misconfigured({ responseKeys: undefined, googleApi: { serviceAccount: { client_email: 'integrity@example.iam.gserviceaccount.com', private_key } } });
+    }
+    for (const maxDecodesPerMinute of [0, -1, 1.5, Number.NaN, '60' as never]) {
+      misconfigured({ responseKeys: undefined, googleApi: { getAccessToken: async () => 'x', maxDecodesPerMinute } });
+    }
+    expect(() => build({ responseKeys: undefined, googleApi: { getAccessToken: async () => 'x', maxDecodesPerMinute: 60 } })).not.toThrow();
+    misconfigured({ hardwareKey: { bootStates: ['locked' as never] } });
     misconfigured({ appRecognition: ['UNEVALUATED' as never] });
     misconfigured({ appRecognition: [] });
     misconfigured({ deviceIntegrity: ['MEETS_EVERYTHING' as never] });

@@ -121,8 +121,9 @@ export function decodeOid(value: Uint8Array): string {
   let pending = false;
   for (const byte of value) {
     // One spelling per OID: no padded arcs, nothing past what a number holds exactly.
-    if ((!pending && byte === 0x80) || current > 0xffffffffffff) throw new Error('DER: bad OID');
+    if (!pending && byte === 0x80) throw new Error('DER: bad OID');
     current = current * 128 + (byte & 0x7f);
+    if (!Number.isSafeInteger(current)) throw new Error('DER: bad OID');
     pending = (byte & 0x80) !== 0;
     if (!pending) {
       if (parts.length === 0) {
@@ -198,9 +199,9 @@ export function ecdsaDerToRaw(der: Uint8Array, size: number): Uint8Array {
   return out;
 }
 
-/** Non-negative INTEGER / ENUMERATED small enough for a JS number. */
+/** Non-negative INTEGER / ENUMERATED of at most 6 octets (below 2^47), which a JS number holds exactly. */
 export function decodeSmallInteger(element: DerElement): number {
-  if (element.value.length === 0 || element.value.length > 7 || element.value[0] & 0x80) {
+  if (element.value.length === 0 || element.value.length > 6 || element.value[0] & 0x80) {
     throw new Error('DER: integer out of range');
   }
   return element.value.reduce((n, byte) => n * 256 + byte, 0);

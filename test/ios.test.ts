@@ -336,7 +336,30 @@ describe('iOS App Attest flow', () => {
     next = await challengeOf(storeOnly);
     await expect(
       storeOnly.assertIos({ keyId: testFlight.keyId, challenge: next, assertion: await testFlight.assert(next) }),
-    ).rejects.toMatchObject({ code: 'unknown_key', status: 401 });
+    ).rejects.toMatchObject({ code: 'reattestation_required', status: 401, message: expect.stringContaining('validation category 2') });
+  });
+
+  it('sends development keys back to attest once development keys are refused, and forgets keys of a removed app', async () => {
+    const { appCheck, store } = setup({}, { allowDevelopment: true });
+    const device = await apple.createDevice(APP_ID, { environment: 'development' });
+    const challenge = await challengeOf(appCheck);
+    await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+
+    const production = createAppCheck({ secret: SECRET, store, ios: { teamId: TEAM, bundleId: BUNDLE, rootCertificate: apple.rootPem } });
+    let next = await challengeOf(production);
+    await expect(
+      production.assertIos({ keyId: device.keyId, challenge: next, assertion: await device.assert(next) }),
+    ).rejects.toMatchObject({ code: 'reattestation_required', message: expect.stringContaining('development') });
+
+    const otherApp = createAppCheck({
+      secret: SECRET,
+      store,
+      ios: { teamId: TEAM, bundleId: 'com.example.other', rootCertificate: apple.rootPem, allowDevelopment: true },
+    });
+    next = await challengeOf(otherApp);
+    await expect(
+      otherApp.assertIos({ keyId: device.keyId, challenge: next, assertion: await device.assert(next) }),
+    ).rejects.toMatchObject({ code: 'unknown_key' });
   });
 
   it('keeps the counter when the same attestation is submitted twice', async () => {
@@ -445,6 +468,23 @@ describe('challenges', () => {
       [1, 2, 3].map(() => appCheck.assertIos({ keyId: device.keyId, challenge, assertion })),
     );
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('let only one of several concurrent requests store anything', async () => {
+    const { appCheck, store } = setup();
+    const devices = [await apple.createDevice(APP_ID), await apple.createDevice(APP_ID)];
+    const challenge = await challengeOf(appCheck);
+    const results = await Promise.allSettled(
+      devices.map(async (device) => appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) })),
+    );
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const loser = devices[results.findIndex((result) => result.status === 'rejected')];
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code: 'invalid_challenge' } });
+    expect(await store.get(`ios:${Buffer.from(loser.keyId, 'base64').toString('base64url')}`)).toBeNull();
+    const next = await challengeOf(appCheck);
+    await expect(
+      appCheck.assertIos({ keyId: loser.keyId, challenge: next, assertion: await loser.assert(next) }),
+    ).rejects.toMatchObject({ code: 'unknown_key' });
   });
 
   it('survive a failed attempt so the client can retry', async () => {
@@ -566,6 +606,12 @@ describe('configuration', () => {
     expect(() =>
       createAppCheck({ secret: SECRET, store: new MemoryStore(), ios: { teamId: TEAM, bundleId: BUNDLE, rootCertificate: 'nope' } }),
     ).toThrow(/rootCertificate/);
+    for (const categories of [4, [], ['4'], [1.5], [-1]]) {
+      expect(() => setup({}, { allowedValidationCategories: categories as never })).toThrow(
+        expect.objectContaining({ code: 'misconfigured', message: expect.stringContaining('allowedValidationCategories') }),
+      );
+    }
+    expect(() => setup({}, { allowedValidationCategories: [2, 4] })).not.toThrow();
   });
 
   it('requires whole seconds for durations', () => {

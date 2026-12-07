@@ -32,8 +32,8 @@ export type VerifiedBootState = 'verified' | 'self-signed' | 'unverified' | 'fai
 
 /** Indexed by the ASN.1 ENUMERATED value: Software (0), TrustedEnvironment (1), StrongBox (2). */
 const SECURITY_LEVELS: SecurityLevel[] = ['software', 'trusted-environment', 'strongbox'];
-/** Indexed by the ENUMERATED value: Verified (0), SelfSigned (1), Unverified (2), Failed (3). */
-const BOOT_STATES: VerifiedBootState[] = ['verified', 'self-signed', 'unverified', 'failed'];
+/** Every verified boot state, indexed by the ENUMERATED value: Verified (0), SelfSigned (1), Unverified (2), Failed (3). */
+export const BOOT_STATES: readonly VerifiedBootState[] = ['verified', 'self-signed', 'unverified', 'failed'];
 /** KeyOrigin GENERATED: the key was created inside the secure hardware rather than imported. */
 const ORIGIN_GENERATED = 0;
 
@@ -95,7 +95,7 @@ export interface KeyAttestationInput {
   chain: Uint8Array[];
   /** Trust anchors: Google's hardware attestation roots. */
   roots: Certificate[];
-  /** Serial numbers (lowercase hex or decimal) from Google's attestation status list. */
+  /** Serial numbers from Google's attestation status list, in lowercase hex without leading zeros. */
   revokedSerials: ReadonlySet<string>;
   /** Current time, Unix milliseconds. */
   nowMs: number;
@@ -204,8 +204,8 @@ export async function verifyKeyAttestation(input: KeyAttestationInput): Promise<
         isLeaf ? 'leaf certificate has no attestation extension' : 'attestation extension found outside the leaf certificate',
       );
     }
-    for (const serial of serialForms(certificate.serialNumber)) {
-      if (input.revokedSerials.has(serial)) throw new AttestationError('an attestation certificate has been revoked');
+    if (input.revokedSerials.has(serialHex(certificate.serialNumber))) {
+      throw new AttestationError('an attestation certificate has been revoked');
     }
   }
 
@@ -250,19 +250,14 @@ function chainSecurityLevel(path: Certificate[], provisioning: 'factory' | 'remo
   return undefined;
 }
 
-/** A certificate serial number as the status list keys it: lowercase hex without leading zeros. */
+/**
+ * A certificate serial number as the status list keys it: lowercase hex without leading
+ * zeros. Some factory serials happen to consist of digits only; they are hex all the same.
+ */
 function serialHex(serial: Uint8Array): string {
   let hex = '';
   for (const byte of serial) hex += byte.toString(16).padStart(2, '0');
   return hex.replace(/^0+(?=.)/, '') || '0';
-}
-
-/**
- * The status list keys certificates by serial number in lowercase hex without leading
- * zeros. Some factory serials happen to consist of digits only; they are hex all the same.
- */
-function serialForms(serial: Uint8Array): string[] {
-  return [serialHex(serial)];
 }
 
 /** Whether any of `serials` (as in `chainSerials`) appears in the status list. */

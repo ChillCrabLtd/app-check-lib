@@ -55,7 +55,7 @@ const appCheck = createAppCheck({
 });
 ```
 
-- `store`: `MemoryStore` for a single process; with several instances, implement `AppCheckStore` (`get`/`put`/`delete`) on Redis, SQL, etc.
+- `store`: `MemoryStore` for a single process; with several instances, implement `AppCheckStore` (`get`/`put`/`delete`, and `add` so a challenge or proof is used once even by concurrent requests) on Redis, SQL, etc.
 - `android.playIntegrity` needs exactly one way to decode tokens:
   - `responseKeys`: decoded locally, classic requests (the Android client's default). Get the keys from Play Console → App integrity → Response encryption.
   - `googleApi`: decoded by Google, classic and standard requests. Needs a service account in the linked Cloud project.
@@ -83,7 +83,7 @@ TestFlight and Play internal testing work with the production configuration; on 
 - [ ] `oneTimeProofs` (with a shared store), or idempotency keys on non-idempotent operations: otherwise a captured request can be replayed within `proofMaxAgeSeconds`.
 - [ ] `proofHosts` behind a proxy that rewrites `Host`, and on every service when several verify tokens (with `tokenKeys`).
 - [ ] `onEvent` logs rejections; `exposeErrorDetails` is off.
-- [ ] Daily Play Integrity attestations stay within the app's quota.
+- [ ] Daily Play Integrity attestations stay within the app's quota. With `googleApi`, decodes have a quota too: protect it with `hardwareKey` or the per-IP limit above, and cap it with `maxDecodesPerMinute`.
 
 ## License
 

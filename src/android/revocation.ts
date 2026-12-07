@@ -52,13 +52,17 @@ export class RevocationList {
   /** The copy this instance uses. */
   private current?: { serials: Set<string>; freshUntil: number; fetchedAt?: number; stale: boolean };
   /**
-   * When this instance started its current download, if one is under way: concurrent
-   * requests keep using the copy they have instead of starting more. A timestamp that
-   * lapses, so a download that never settles cannot block refreshes.
+   * The download this instance has under way, if any: when it started, and a promise that
+   * resolves (it never rejects) when it is over. Concurrent requests keep using the copy
+   * they have, or wait for this download when they have none, instead of starting more.
+   * It stops counting once `startedAt` is too far back, so a download that never settles
+   * cannot block refreshes.
    */
-  private downloadStartedAt?: number;
+  private pending?: { startedAt: number; done: Promise<void> };
   /** When a download last failed while no copy was available, to back off from retrying. */
   private failedWithoutCopyAt?: number;
+  /** What that download failed with. */
+  private failure?: unknown;
 
   constructor(private readonly options: RevocationListOptions = {}) {}
 
@@ -89,32 +93,49 @@ export class RevocationList {
     }
 
     // A download counts as under way until its timeout, plus a margin, has passed.
-    const downloading = this.downloadStartedAt !== undefined && nowMs - this.downloadStartedAt < FETCH_TIMEOUT_MS + 5_000;
-    if (this.current && downloading) return this.view(nowMs);
-    if (!this.current && this.failedWithoutCopyAt !== undefined && nowMs - this.failedWithoutCopyAt < RETRY_AFTER_SECONDS * 1000) {
-      throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched recently');
+    let pending = this.pending && nowMs - this.pending.startedAt < FETCH_TIMEOUT_MS + 5_000 ? this.pending : undefined;
+    if (this.current && pending) return this.view(nowMs);
+    if (!pending) {
+      if (!this.current && this.failedWithoutCopyAt !== undefined && nowMs - this.failedWithoutCopyAt < RETRY_AFTER_SECONDS * 1000) {
+        throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched recently');
+      }
+      const started = { startedAt: nowMs, done: this.refresh(store, nowMs) };
+      void started.done.then(() => {
+        if (this.pending === started) this.pending = undefined;
+      });
+      this.pending = pending = started;
     }
+    await pending.done;
+    // Without any copy there is nothing to check revocation against: fail closed.
+    if (!this.current) {
+      throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched', { cause: this.failure });
+    }
+    return this.view(nowMs);
+  }
 
-    this.downloadStartedAt = nowMs;
+  /**
+   * Downloads the list, adopts it and shares it through the store. When the download
+   * fails, the copy at hand stays in use, marked stale, and is retried after a while.
+   * Never rejects: callers read the outcome from `current`.
+   */
+  private async refresh(store: AppCheckStore | undefined, nowMs: number): Promise<void> {
     try {
       const snapshot = await this.download(nowMs);
       this.current = { serials: new Set(snapshot.serials), freshUntil: snapshot.freshUntil, fetchedAt: snapshot.fetchedAt, stale: false };
       this.failedWithoutCopyAt = undefined;
+      this.failure = undefined;
       if (store) {
         await store.put(STORE_KEY, JSON.stringify(snapshot), { ttlSeconds: STORE_TTL_SECONDS }).catch(() => undefined);
       }
     } catch (error) {
-      // Without any copy there is nothing to check revocation against: fail closed.
       if (!this.current) {
         this.failedWithoutCopyAt = nowMs;
-        throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched', { cause: error });
+        this.failure = error;
+        return;
       }
       this.current.freshUntil = nowMs + RETRY_AFTER_SECONDS * 1000;
       this.current.stale = true;
-    } finally {
-      this.downloadStartedAt = undefined;
     }
-    return this.view(nowMs);
   }
 
   /** The current copy as callers see it: stale once past its freshness. */

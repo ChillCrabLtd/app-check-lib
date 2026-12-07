@@ -7,7 +7,7 @@ import { APPLE_APP_ATTEST_ROOT_CA_PEM } from '../src/ios/root-ca';
 import { base64Decode, pemToDer, utf8 } from '../src/util/bytes';
 import { decodeCbor } from '../src/util/cbor';
 import { importEcPublicKey, sha256, verifyEcdsa } from '../src/util/crypto';
-import { ecdsaDerToRaw } from '../src/util/der';
+import { decodeOid, decodeSmallInteger, ecdsaDerToRaw, parseDer } from '../src/util/der';
 import { isSignedBy, parseCertificate, verifyCertificateChain } from '../src/util/x509';
 import sample from './fixtures/apple-attestation-sample.json';
 import { cborEncode, createFakeApple, createTestChain } from './helpers';
@@ -155,5 +155,26 @@ describe('certificate path validation', () => {
   it('rejects a critical extension it does not understand', async () => {
     const built = await createTestChain({ leafCriticalExtension: '1.3.6.1.4.1.99999.1' });
     await expect(validate(built)).rejects.toThrow(/unsupported critical extension/);
+  });
+});
+
+describe('DER numbers', () => {
+  /** Base-128 octets of one OID arc. */
+  const arc = (value: bigint) => {
+    const octets: number[] = [];
+    for (let rest = value; octets.length === 0 || rest > 0n; rest >>= 7n) octets.unshift(Number(rest & 0x7fn) | (octets.length ? 0x80 : 0));
+    return octets;
+  };
+
+  it('are decoded exactly or refused', () => {
+    expect(decodeOid(Uint8Array.from([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]))).toBe('1.2.840.10045.3.1.7');
+    expect(decodeOid(Uint8Array.from([0x2a, ...arc(2n ** 53n - 1n)]))).toBe('1.2.9007199254740991');
+    expect(() => decodeOid(Uint8Array.from([0x2a, ...arc(2n ** 53n + 1n)]))).toThrow(/bad OID/);
+    expect(() => decodeOid(Uint8Array.from([0x2a, ...arc(2n ** 70n)]))).toThrow(/bad OID/);
+
+    const integer = (...octets: number[]) => parseDer(Uint8Array.from([0x02, octets.length, ...octets]));
+    expect(decodeSmallInteger(integer(0x7f, 0xff, 0xff, 0xff, 0xff, 0xff))).toBe(2 ** 47 - 1);
+    expect(() => decodeSmallInteger(integer(0x20, 0, 0, 0, 0, 0, 1))).toThrow(/out of range/);
+    expect(() => decodeSmallInteger(integer(0x80))).toThrow(/out of range/);
   });
 });
