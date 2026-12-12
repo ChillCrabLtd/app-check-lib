@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppServer } from '../examples/backend/app.ts';
-import { MemoryStore, createAppCheck, playIntegrityRequestHash } from '../src/index';
+import { MemoryStore, createAppCheck, playIntegrityRequestHash, type AppCheckEvent } from '../src/index';
 import { base64UrlEncode } from '../src/util/bytes';
 import { createDeviceKey, createFakeApple, createFakePlayIntegrity, makeProof } from './helpers';
 
@@ -141,5 +141,49 @@ describe('example backend (node:http)', () => {
 
     expect((await post('/app-check/nope', {})).status).toBe(404);
     expect((await fetch(`${base}/elsewhere`)).status).toBe(404);
+  });
+});
+
+describe('example backend in log-only mode', () => {
+  let relaxed: Server;
+  let relaxedBase: string;
+  const events: AppCheckEvent[] = [];
+
+  beforeAll(async () => {
+    relaxed = createAppServer(
+      createAppCheck({
+        secret: 'backend-secret-backend-secret-backend-01',
+        store: new MemoryStore(),
+        ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app', rootCertificate: apple.rootPem },
+        enforce: false,
+        onEvent: (event) => void events.push(event),
+      }),
+    );
+    await new Promise<void>((resolve) => relaxed.listen(0, '127.0.0.1', resolve));
+    relaxedBase = `http://127.0.0.1:${(relaxed.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => new Promise<void>((resolve) => relaxed.close(() => resolve())));
+
+  it('serves failed requests unverified, with no caller, and reports them', async () => {
+    const hello = await fetch(`${relaxedBase}/api/hello`);
+    expect([hello.status, await hello.json()]).toEqual([200, { hello: null, verified: false }]);
+    const order = await fetch(`${relaxedBase}/api/orders`, { method: 'POST', headers: { 'x-app-check': 'forged' }, body: '{"item":1}' });
+    expect([order.status, await order.json()]).toEqual([201, { device: null, order: { item: 1 } }]);
+    expect(events.map((event) => [event.route, event.ok, event.enforced, event.code, event.method, event.path])).toEqual([
+      ['request', false, false, 'token_missing', 'GET', '/api/hello'],
+      ['request', false, false, 'token_invalid', 'POST', '/api/orders'],
+    ]);
+
+    // The handler's own body limit still applies: it is not an app check.
+    const huge = await fetch(`${relaxedBase}/api/orders`, { method: 'POST', body: 'x'.repeat(1024 * 1024 + 1) });
+    expect([huge.status, ((await huge.json()) as any).error.code]).toEqual([413, 'payload_too_large']);
+
+    // Exchanges are not relaxed.
+    const attest = await fetch(`${relaxedBase}/app-check/ios/attest`, {
+      method: 'POST',
+      body: JSON.stringify({ keyId: 'AAAA', challenge: 'made-up', attestation: 'AAAA' }),
+    });
+    expect(attest.status).toBe(400);
   });
 });

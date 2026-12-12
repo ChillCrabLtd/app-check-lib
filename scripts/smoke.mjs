@@ -32,6 +32,12 @@ const exchange = await appCheck.handle('debug', { debugToken, platform: 'android
 check(exchange.status === 200, `debug exchange ${JSON.stringify(exchange.body)}`);
 const token = await appCheck.verifyToken(String(exchange.body.token));
 check(token.platform === 'android' && token.debug, 'unexpected token');
+const apiRequest = { proof: null, method: 'GET', path: '/api/me', body: null, authorization: null };
+const checked = await appCheck.check({ ...apiRequest, token: String(exchange.body.token) });
+check(checked.verified && checked.caller.debug, 'check');
+const logOnly = createAppCheck({ secret: 'smoke-secret-smoke-secret-smoke-secret-01', enforce: false, onEvent: () => {} });
+const unverified = await logOnly.check({ ...apiRequest, token: undefined });
+check(!unverified.verified && unverified.error.code === 'token_missing', 'log-only check');
 check((await appCheck.handle('ios/attest', { keyId: 'AAAA', challenge: 'x', attestation: 'AAAA' })).status === 400, 'bad request');
 
 // ES256 tokens: the issuer holds the private key, a verifier only the public key.

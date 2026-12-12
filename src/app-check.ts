@@ -188,6 +188,29 @@ export interface VerifyRequestOptions {
   maxBodyBytes?: number;
 }
 
+/** What `check` verifies: the token, and the request its proof must match. */
+export interface CheckInput extends ProofInput {
+  /** The `X-App-Check` header. */
+  token: string | null | undefined;
+}
+
+/** Options of `check`. */
+export interface CheckOptions {
+  /** Overrides the configured `enforce` for this call. */
+  enforce?: boolean;
+}
+
+/** Options of `checkRequest`: those of `verifyRequest`, and `enforce`. */
+export interface CheckRequestOptions extends VerifyRequestOptions, CheckOptions {}
+
+/**
+ * The outcome of `check` or `checkRequest`. Unverified only in log-only mode (`enforce`
+ * false), and then without a caller: nothing about the request is established, not even
+ * the device a valid token names when the proof failed, so rate limits and anything
+ * granted must not key on it.
+ */
+export type RequestCheckResult = { verified: true; caller: VerifiedAppToken } | { verified: false; error: AppCheckError };
+
 /**
  * The service `createAppCheck` returns: the exchanges that turn an attestation or a device
  * key signature into a token, the checks API requests go through, and HTTP adapters.
@@ -226,6 +249,14 @@ export interface AppCheck {
    * whose `Authorization` header it signs.
    */
   verifyRequest(request: Request, options?: VerifyRequestOptions): Promise<VerifiedAppToken>;
+  /**
+   * Checks an API request, for any framework: `verifyToken`, then `verifyProof`, under the
+   * `enforce` mode, reporting the outcome through `onEvent`. When enforcing, a failure is
+   * thrown as those two throw it; in log-only mode it resolves unverified instead.
+   */
+  check(input: CheckInput, options?: CheckOptions): Promise<RequestCheckResult>;
+  /** `check` for a Web `Request`, checked as `verifyRequest` does; the body stays readable either way. */
+  checkRequest(request: Request, options?: CheckRequestOptions): Promise<RequestCheckResult>;
   /** Framework-neutral entry point: route name plus parsed JSON body in, status and JSON body out. */
   handle(route: string, body: unknown): Promise<AppCheckHttpResult>;
   /** Like `handle`, for a Web `Request` whose route the caller already matched. */
@@ -383,6 +414,8 @@ class AppCheckService implements AppCheck {
   private readonly oneTimeChallenges: boolean;
   private readonly oneTimeProofs: boolean;
   private readonly exposeErrorDetails: boolean;
+  /** False in log-only mode. */
+  private readonly enforce: boolean;
   private readonly onEvent?: (event: AppCheckEvent) => void;
   private readonly now: () => number;
 
@@ -411,6 +444,7 @@ class AppCheckService implements AppCheck {
     this.oneTimeChallenges = config.oneTimeChallenges ?? this.store != null;
     this.oneTimeProofs = config.oneTimeProofs ?? false;
     this.exposeErrorDetails = config.exposeErrorDetails ?? false;
+    this.enforce = enforceOption(config.enforce);
     // null, as for other options, means unset.
     this.onEvent = hook(config.onEvent ?? undefined, 'onEvent');
     this.now = hook(config.now ?? undefined, 'now') ?? Date.now;
@@ -954,9 +988,36 @@ class AppCheckService implements AppCheck {
     });
   }
 
-  async verifyRequest(request: Request, options: VerifyRequestOptions = {}): Promise<VerifiedAppToken> {
+  verifyRequest(request: Request, options: VerifyRequestOptions = {}): Promise<VerifiedAppToken> {
+    return this.verifyWebRequest(request, options);
+  }
+
+  check(input: CheckInput, options?: CheckOptions): Promise<RequestCheckResult> {
+    return this.checked(input?.method, input?.path, options?.enforce, async (seen) => {
+      if (typeof input !== 'object' || input === null) {
+        throw new AppCheckError('misconfigured', 'check needs { token, proof, method, path, body, authorization }');
+      }
+      const caller = await this.verifyToken(input.token);
+      seen(caller);
+      await this.verifyProof(caller, input);
+      return caller;
+    });
+  }
+
+  checkRequest(request: Request, options: CheckRequestOptions = {}): Promise<RequestCheckResult> {
+    const path = typeof request?.url === 'string' ? URL.parse(request.url)?.pathname : undefined;
+    return this.checked(request?.method, path, options?.enforce, (seen) => this.verifyWebRequest(request, options, seen));
+  }
+
+  /** `verifyRequest`; `seen` gets the token once it is valid, before the proof is checked. */
+  private async verifyWebRequest(
+    request: Request,
+    options: VerifyRequestOptions,
+    seen?: (caller: VerifiedAppToken) => void,
+  ): Promise<VerifiedAppToken> {
     const bodyLimit = maxBodyBytes(options.maxBodyBytes); // a bad option fails every request, not only some
     const token = await this.verifyToken(request.headers.get(options.header ?? 'x-app-check'));
+    seen?.(token);
     if (options.requireProof ?? true) {
       const url = new URL(request.url);
       await this.verifyProof(token, {
@@ -1231,22 +1292,74 @@ class AppCheckService implements AppCheck {
     }
   }
 
-  /** Passes an exchange outcome to `onEvent`; without a listener, logs the failures and warnings an operator must see. */
+  /**
+   * Runs the checks of one API request and reports the outcome through `onEvent`. A failure
+   * is thrown as it is when enforced; in log-only mode, every failure, the server's own
+   * included (a store that is down, say), resolves unverified, so the mode never blocks.
+   */
+  private async checked(
+    method: unknown,
+    path: unknown,
+    override: boolean | undefined,
+    run: (seen: (caller: VerifiedAppToken) => void) => Promise<VerifiedAppToken>,
+  ): Promise<RequestCheckResult> {
+    const enforced = override === undefined || override === null ? this.enforce : enforceOption(override);
+    const request = {
+      route: 'request' as const,
+      enforced,
+      method: typeof method === 'string' ? method.toUpperCase() : undefined,
+      path: typeof path === 'string' ? path.split('?')[0] : undefined,
+    };
+    // The token, once valid: for the event when the proof then fails.
+    const token: { caller?: VerifiedAppToken } = {};
+    try {
+      const caller = await run((seen) => (token.caller = seen));
+      this.emit({ ...request, ok: true, platform: caller.platform, appId: caller.appId, deviceId: caller.deviceId });
+      return { verified: true, caller };
+    } catch (error) {
+      const known = isAppCheckError(error)
+        ? error
+        : new AppCheckError('internal_error', error instanceof Error ? error.message : String(error), { cause: error });
+      const { platform, appId, deviceId } = token.caller ?? {};
+      this.emit({ ...request, ok: false, code: known.code, reason: known.message, error, platform, appId, deviceId });
+      if (enforced) throw error;
+      return { verified: false, error: known };
+    }
+  }
+
+  /**
+   * Passes an outcome to `onEvent`; without a listener, logs the failures and warnings an
+   * operator must see, and in log-only mode each request let through.
+   */
   private emit(event: AppCheckEvent): void {
     if (!this.onEvent) {
+      const where = event.route === 'request' ? `request ${event.method ?? '?'} ${event.path ?? '?'}` : event.route;
+      const letThrough = !event.ok && event.enforced === false ? ', let through unverified (log-only)' : '';
       // Unexpected failures must not disappear just because no listener is attached.
       if (event.code === 'internal_error' || event.code === 'misconfigured') {
-        console.error(`[app-check] ${event.route} failed: ${event.reason}`, event.error);
+        console.error(`[app-check] ${where} failed${letThrough}: ${event.reason}`, event.error);
+      } else if (letThrough) {
+        console.warn(`[app-check] ${where} failed${letThrough}: ${event.code}: ${event.reason}`);
       }
-      if (event.warning) console.warn(`[app-check] ${event.route}: ${event.warning}`);
+      if (event.warning) console.warn(`[app-check] ${where}: ${event.warning}`);
       return;
     }
     try {
-      this.onEvent(event);
+      const returned: unknown = this.onEvent(event);
+      // An async listener that rejects must not become an unhandled rejection either.
+      if (returned instanceof Promise) returned.catch(() => {});
     } catch {
-      // a broken listener must not fail the exchange
+      // a broken listener must not fail the exchange or the request
     }
   }
+}
+
+/** `enforce`, in the configuration or a call: true when unset, and nothing but a boolean otherwise. */
+function enforceOption(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  // A string such as "false" from an env var must not be read either way.
+  if (typeof value !== 'boolean') throw new AppCheckError('misconfigured', 'enforce must be true or false');
+  return value;
 }
 
 /** A duration option: its default when unset, otherwise a whole number of seconds no smaller than `minimum`. */

@@ -89,7 +89,17 @@ export interface AppCheckConfig {
   clockSkewSeconds?: number;
   /** Include the specific failure reason in error responses. Leave off in production. */
   exposeErrorDetails?: boolean;
-  /** Called after every exchange attempt; use it for logs and metrics. */
+  /**
+   * Refuse API requests that fail `check` or `checkRequest`. Default true. `false` is a
+   * log-only mode for rolling out: every outcome is still reported through `onEvent`
+   * (or, without a listener, each failure is logged with `console.warn`), but a failing
+   * request goes on, unverified and without a caller. Exchanges are never relaxed:
+   * whatever this says, a device that fails attestation gets no token. Each call can
+   * override it, e.g. to enforce on the routes that grant something while the rest is
+   * log-only. `verifyToken`, `verifyProof` and `verifyRequest` always enforce.
+   */
+  enforce?: boolean;
+  /** Called after every exchange attempt and every `check` or `checkRequest`; use it for logs and metrics. */
   onEvent?: (event: AppCheckEvent) => void;
   /** Clock override for tests, in milliseconds. */
   now?: () => number;
@@ -378,19 +388,32 @@ export type AppCheckRoute =
   | 'android/assert'
   | 'debug';
 
-/** The outcome of one exchange, as `onEvent` receives it. */
+/** The outcome of one exchange, or of one API request check, as `onEvent` receives it. */
 export interface AppCheckEvent {
-  route: AppCheckRoute;
+  /** The exchange route, or `'request'` for an API request checked by `check` or `checkRequest`. */
+  route: AppCheckRoute | 'request';
   platform?: Platform;
-  /** Whether the exchange succeeded and issued a token. */
+  /** Whether the exchange succeeded and issued a token, or the request passed its checks. */
   ok: boolean;
+  /**
+   * Request checks only: whether the outcome was enforced. False in log-only mode (`enforce`),
+   * where a request that failed (`ok` false) went on, unverified.
+   */
+  enforced?: boolean;
+  /** Request checks only: the method, upper case. */
+  method?: string;
+  /** Request checks only: the path, without the query string. */
+  path?: string;
   /** Set when `ok` is false. */
   code?: AppCheckErrorCode;
   /** The specific failure reason. */
   reason?: string;
   /** What was thrown, for logs. */
   error?: unknown;
-  /** As in `VerifiedAppToken`, when the exchange got that far. */
+  /**
+   * As in `VerifiedAppToken`, when the exchange got that far, or when the request's token
+   * was valid (also when its proof then failed: for logs, not as a caller to trust).
+   */
   deviceId?: string;
   appId?: string;
   /** iOS attestation extras, when the OS provides them. */

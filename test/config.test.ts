@@ -42,6 +42,7 @@ describe('configuration shapes', () => {
       ['store.add not a function', (config) => (config.store = { ...methodsOf(memory), add: 'yes' })],
       ['store as a string', (config) => (config.store = 'redis://localhost')],
       ['onEvent', (config) => (config.onEvent = 'log')],
+      ['enforce as a string', (config) => (config.enforce = 'false')],
       ['now', (config) => (config.now = 1_700_000_000_000)],
       ['empty issuer', (config) => (config.issuer = '')],
       ['issuer too long', (config) => (config.issuer = 'x'.repeat(257))],
@@ -102,7 +103,7 @@ describe('configuration shapes', () => {
       [
         'null for unset',
         (config) => {
-          for (const option of ['onEvent', 'now', 'issuer', 'debugTokens']) config[option] = null;
+          for (const option of ['onEvent', 'now', 'issuer', 'debugTokens', 'enforce']) config[option] = null;
           for (const option of ['appRecognition', 'deviceIntegrity', 'playProtect']) config.android.playIntegrity[option] = null;
         },
       ],

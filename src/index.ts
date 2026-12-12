@@ -8,9 +8,13 @@ export type {
   AndroidAssertInput,
   AndroidKeyAttestationInput,
   AndroidPlayIntegrityInput,
+  CheckInput,
+  CheckOptions,
+  CheckRequestOptions,
   DebugExchangeInput,
   IosAssertInput,
   IosAttestInput,
+  RequestCheckResult,
   VerifyRequestOptions,
 } from './app-check';
 export type {

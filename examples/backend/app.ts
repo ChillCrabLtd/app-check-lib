@@ -2,10 +2,10 @@
 //
 //   POST /app-check/<route>  token exchanges (challenge, ios/attest, ios/assert,
 //                            android/play-integrity, android/key-attestation, android/assert, debug)
-//   *    /api/...            requires a valid token and a request proof
+//   *    /api/...            requires a valid token and a request proof (unless log-only)
 //
 // The same three calls work in any framework: `handle(route, json)` for the exchanges,
-// `verifyToken` + `verifyProof` for the API, `errorResult(error)` to answer failures.
+// `check` for the API, `errorResult(error)` to answer failures.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { AppCheckError, type AppCheck, type AppCheckHttpResult, type VerifiedAppToken } from '@chillcrab/app-check';
@@ -42,12 +42,15 @@ async function route(appCheck: AppCheck, request: IncomingMessage, response: Ser
   }
 
   if (pathname.startsWith('/api/')) {
-    let caller: VerifiedAppToken;
-    let body: Buffer | undefined;
+    // Read at most once: by the check, when it gets that far, or below.
+    let reading: Promise<Buffer> | undefined;
+    const readOnce = () => (reading ??= readBody(request, MAX_API_BODY_BYTES));
+    let caller: VerifiedAppToken | null;
+    let body: Buffer;
     try {
       // The token first: one signature check, and nothing is read for callers without one.
-      caller = await appCheck.verifyToken(header(request, 'x-app-check'));
-      await appCheck.verifyProof(caller, {
+      const result = await appCheck.check({
+        token: header(request, 'x-app-check'),
         proof: header(request, 'x-app-check-proof'),
         // The host the client sent the request to. Not used when `proofHosts` is set, which
         // is how to run behind a proxy that rewrites Host.
@@ -57,10 +60,13 @@ async function route(appCheck: AppCheck, request: IncomingMessage, response: Ser
         // Signed too, so a captured request cannot be sent with another account's credentials.
         authorization: header(request, 'authorization'),
         // Read only once the signature checks out, then compared with the signed digest.
-        body: async () => (body = await readBody(request, MAX_API_BODY_BYTES)),
+        body: readOnce,
       });
-      // Debug tokens carry no proof, so the body may not have been read yet.
-      body ??= await readBody(request, MAX_API_BODY_BYTES);
+      // When enforcing (the default), a failed check was thrown. In log-only mode
+      // (APP_CHECK_ENFORCE=false) it comes back unverified and the request goes on, with no caller.
+      caller = result.verified ? result.caller : null;
+      // Debug tokens carry no proof, and a failed check may stop before the body.
+      body = await readOnce();
     } catch (error) {
       return send(response, appCheck.errorResult(error));
     }
@@ -70,10 +76,15 @@ async function route(appCheck: AppCheck, request: IncomingMessage, response: Ser
   send(response, { status: 404, headers: {}, body: { error: { code: 'not_found', message: 'Not found.' } } });
 }
 
-/** The protected API. `caller` says which app and device the request comes from. */
-function api(caller: VerifiedAppToken, method: string, pathname: string, body: Buffer, response: ServerResponse): void {
+/**
+ * The protected API. `caller` says which app and device the request comes from: null only in
+ * log-only mode, for a request that failed its checks and is served as it was before app check.
+ * A route that grants something should then refuse it, or call `check` with `{ enforce: true }`.
+ */
+function api(caller: VerifiedAppToken | null, method: string, pathname: string, body: Buffer, response: ServerResponse): void {
   if (method === 'GET' && pathname === '/api/hello') {
-    return json(response, 200, { hello: caller.platform, app: caller.appId, device: caller.deviceId, debug: caller.debug });
+    if (!caller) return json(response, 200, { hello: null, verified: false });
+    return json(response, 200, { hello: caller.platform, app: caller.appId, device: caller.deviceId, debug: caller.debug, verified: true });
   }
   if (method === 'POST' && pathname === '/api/orders') {
     let order: unknown;
@@ -82,8 +93,9 @@ function api(caller: VerifiedAppToken, method: string, pathname: string, body: B
     } catch {
       return json(response, 400, { error: { code: 'invalid_request', message: 'body is not valid JSON' } });
     }
-    // Rate limits, abuse reports and the like key on `caller.deviceId`.
-    return json(response, 201, { device: caller.deviceId, order });
+    // Rate limits, abuse reports and the like key on `caller.deviceId`. An unverified request
+    // has no device to key on: limit it by IP or account instead.
+    return json(response, 201, { device: caller?.deviceId ?? null, order });
   }
   json(response, 404, { error: { code: 'not_found', message: 'Not found.' } });
 }

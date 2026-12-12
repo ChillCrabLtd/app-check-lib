@@ -33,9 +33,9 @@ npm run example:backend
 The backend has two parts and works with any framework:
 
 - `POST /app-check/<route>` → `appCheck.handle(route, body)`
-- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, host, method, path, body, authorization })` (`body` is required: `'unchecked'` skips comparing it; `authorization` is the request's `Authorization` header, which the proof signs); on failure → `appCheck.errorResult(error)`
+- API routes → `appCheck.check({ token, proof, host, method, path, body, authorization })` → `{ verified: true, caller }` (`body` is required: `'unchecked'` skips comparing it; `authorization` is the request's `Authorization` header, which the proof signs); on failure → `appCheck.errorResult(error)`
 
-With standard `Request`/`Response`: `appCheck.fetch(request, { basePath })` and `appCheck.verifyRequest(request)`.
+With standard `Request`/`Response`: `appCheck.fetch(request, { basePath })` and `appCheck.checkRequest(request)`. `verifyToken`, `verifyProof` and `verifyRequest` are the same checks as building blocks, always enforced.
 
 ## Configuration
 
@@ -63,6 +63,7 @@ const appCheck = createAppCheck({
 - `android.keyAttestation`: hardware key attestation, verified offline against Google's attestation roots, without quota or Google Play. The client uses `Attestation.KeyAttestation`.
 - Android takes exactly one of the two, so a device cannot pick the easier one. Switching sends registered devices back to attest through the new flow.
 - `tokenKeys`: sign tokens with ES256 instead of HS256, so services that only verify tokens hold a public key and cannot issue them.
+- `enforce: false`: log-only while rolling out: a request that fails `check` is reported through `onEvent` and goes on as `{ verified: false }`, with no caller; exchanges stay strict.
 
 ## Testing before release
 
@@ -83,6 +84,7 @@ TestFlight and Play internal testing work with the production configuration; on 
 - [ ] `oneTimeProofs` (with a shared store), or idempotency keys on non-idempotent operations: otherwise a captured request can be replayed within `proofMaxAgeSeconds`.
 - [ ] `proofHosts` behind a proxy that rewrites `Host`, and on every service when several verify tokens (with `tokenKeys`).
 - [ ] `onEvent` logs rejections and alerts on `warning`s; `exposeErrorDetails` is off.
+- [ ] `enforce` back on (the default) once log-only shows the current app versions passing. Until then, routes that grant something pass `{ enforce: true }` or refuse `verified: false`.
 - [ ] Android with Play Integrity: `hardwareKey` (client: `attestKey = true`), so a device key cannot be copied off the device.
 - [ ] Daily Play Integrity attestations stay within the app's quota. With `googleApi`, decodes have a quota too: protect it with `hardwareKey` or the per-IP limit above, and cap it with `maxDecodesPerMinute`.
 

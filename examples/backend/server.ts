@@ -63,9 +63,13 @@ const appCheck = createAppCheck({
   proofHosts: env.APP_CHECK_PROOF_HOSTS ? list(env.APP_CHECK_PROOF_HOSTS) : undefined,
   // Simulators, emulators and CI. Development servers only.
   debugTokens: production ? undefined : list(env.APP_CHECK_DEBUG_TOKENS),
+  // Log-only while rolling out: failed API checks are reported below and let through, unverified.
+  enforce: env.APP_CHECK_ENFORCE !== 'false',
   onEvent: (event) => {
-    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
-    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+    const where = event.route === 'request' ? `${event.method} ${event.path}` : event.route;
+    const letThrough = event.enforced === false ? '(let through: log-only)' : '';
+    if (!event.ok) console.warn('[app-check]', where, event.code, event.reason, letThrough);
+    if (event.warning) console.warn('[app-check]', where, event.warning);
   },
 });
 
