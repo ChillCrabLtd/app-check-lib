@@ -5,7 +5,7 @@ A Node.js (TypeScript) library that verifies requests come from your genuine app
 - **iOS:** App Attest.
 - **Android:** Play Integrity, or hardware key attestation instead for apps that also run without Google Play.
 
-The device attests once, the server issues a short-lived token, and every API request carries that token plus a signature from the device key. Verifying a token needs no storage and no network calls. No runtime dependencies; requires Node.js ≥ 26.14.0.
+The device attests once, the server issues a short-lived token, and every API request carries that token plus a signature from the device key. Verifying a token needs no storage and no network calls. No runtime dependencies; runs on Node.js ≥ 26.14.0 or Cloudflare Workers.
 
 ## Install
 
@@ -22,6 +22,7 @@ import { MemoryStore, createAppCheck } from '@chillcrab/app-check'; // or requir
 | | Example code |
 | --- | --- |
 | Backend (`node:http`) | [examples/backend](examples/backend): `app.ts` (HTTP layer), `server.ts` (configuration), [.env.example](examples/backend/.env.example) |
+| Backend on Cloudflare (Hono, D1) | [examples/cloudflare](examples/cloudflare): [wrangler.jsonc](examples/cloudflare/wrangler.jsonc) (setup and deploy), `src/app.ts` (HTTP layer), `src/index.ts` (configuration), `src/store.ts` (D1 store) |
 | iOS (15+) | [examples/ios/AppCheckClient.swift](examples/ios/AppCheckClient.swift); enable the **App Attest** capability |
 | Android (minSdk 24) | [examples/android/AppCheckClient.kt](examples/android/AppCheckClient.kt) and [PlayIntegrity.kt](examples/android/PlayIntegrity.kt); add `com.google.android.play:integrity` |
 

@@ -1,0 +1,21 @@
+{
+  "name": "app-check-cloudflare-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --env dev",
+    "types": "wrangler types --strict-vars false",
+    "typecheck": "wrangler types --strict-vars false && tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local --env dev",
+    "deploy": "wrangler deploy",
+    "deploy:dev": "wrangler deploy --env dev"
+  },
+  "dependencies": {
+    "@chillcrab/app-check": "file:../..",
+    "hono": "^5.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.173.1"
+  }
+}

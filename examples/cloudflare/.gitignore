@@ -1,0 +1,10 @@
+# Local state and generated files
+.wrangler/
+worker-configuration.d.ts
+
+# Secrets
+.dev.vars*
+!.dev.vars.example
+.env*
+secrets*.json
+service-account*.json

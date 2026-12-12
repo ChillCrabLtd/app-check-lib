@@ -1,0 +1,21 @@
+# Local secrets for `npm run dev` (the `dev` environment). Copy to .dev.vars; never commit it.
+# Lines here also override the vars in wrangler.jsonc, for local runs only. Until the values
+# marked "required" are set, every route answers 500 misconfigured and the log says why.
+
+# Required. Random, at least 32 characters: `openssl rand -base64 48`.
+APP_CHECK_SECRET=
+# Comma-separated debug tokens for simulators, emulators and CI (e.g. from `uuidgen`).
+APP_CHECK_DEBUG_TOKENS=
+
+# Android, required unless you empty ANDROID_PACKAGE_NAME below.
+# SHA-256 of the accepted signing certificates, comma-separated: the app signing key's and,
+# for builds run from Android Studio, the debug keystore's (`./gradlew signingReport`).
+ANDROID_CERT_SHA256=
+# Play Integrity response keys (Play Console → App integrity → Response encryption)...
+PLAY_INTEGRITY_DECRYPTION_KEY=
+PLAY_INTEGRITY_VERIFICATION_KEY=
+# ...or, until you have them, hardware key attestation instead:
+# ANDROID_ATTESTATION=key-attestation
+
+# To start with iOS only:
+# ANDROID_PACKAGE_NAME=

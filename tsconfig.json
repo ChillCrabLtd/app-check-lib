@@ -17,5 +17,7 @@
       "@chillcrab/app-check": ["./src/index.ts"]
     }
   },
-  "include": ["src", "test", "examples", "tsdown.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "examples", "tsdown.config.ts", "vitest.config.ts"],
+  // The Cloudflare example has its own dependencies, types and tsconfig (`npm run typecheck` there).
+  "exclude": ["node_modules", "examples/cloudflare"]
 }

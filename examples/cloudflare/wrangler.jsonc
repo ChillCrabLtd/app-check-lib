@@ -1,0 +1,107 @@
+// The app check backend on Cloudflare: a Worker (Hono, src/app.ts), D1 as the store,
+// Workers rate limiting, Workers Logs and a cron trigger that purges expired store rows.
+//
+// Two environments:
+//   production (top level): release builds, TestFlight, Play testing tracks.
+//   dev (`--env dev`): builds run from Xcode or Android Studio, simulators and emulators
+//     (debug tokens); on workers.dev, so test phones reach it over HTTPS without a tunnel.
+//
+// package.json links the library from this repository (`file:../..`, built by `npm run build`
+// at the root); in your own project, depend on the published `@chillcrab/app-check` instead.
+//
+// Run locally (from examples/cloudflare):
+//   npm install
+//   cp .dev.vars.example .dev.vars        # local secrets, never committed
+//   npm run db:migrate:local
+//   npm run dev                           # http://localhost:8787, `dev` environment
+//
+// Deploy (after `npx wrangler login`), for each environment (omit `--env dev` for production):
+//   npx wrangler d1 create app-check-dev  # then set its database_id below
+//   npx wrangler d1 migrations apply DB --remote --env dev
+//   npx wrangler deploy --env dev --secrets-file secrets.dev.json
+//     The first deploy takes the secrets listed in `secrets.required` from that file
+//     ({ "APP_CHECK_SECRET": "…", … }; never committed); later, `npx wrangler secret put NAME --env dev`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "app-check-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-08",
+  "observability": { "enabled": true },
+  // Expired challenges, proof nonces and device keys, deleted hourly (`scheduled` in src/index.ts).
+  "triggers": { "crons": ["17 * * * *"] },
+
+  // ---------------------------------------------------------------- production
+  // Serve the API on your own domain, and list it in APP_CHECK_PROOF_HOSTS:
+  // "routes": [{ "pattern": "api.example.com", "custom_domain": true }],
+  // "workers_dev": false,
+  "vars": {
+    "ENVIRONMENT": "production",
+    // "false" while rolling out: failed API checks are logged and the requests let through.
+    "APP_CHECK_ENFORCE": "true",
+    // Host names the app sends API requests to, comma-separated, e.g. "api.example.com".
+    "APP_CHECK_PROOF_HOSTS": "",
+    "IOS_TEAM_ID": "ABCDE12345",
+    "IOS_BUNDLE_ID": "com.example.app",
+    "ANDROID_PACKAGE_NAME": "com.example.app",
+    // SHA-256 of the app signing key: Play Console → App integrity → App signing.
+    "ANDROID_CERT_SHA256": "",
+    // "play-integrity" or "key-attestation". Play Integrity here also requires the device key's
+    // certificate chain (`hardwareKey`): the Android client must use `attestKey = true`.
+    "ANDROID_ATTESTATION": "play-integrity"
+  },
+  "secrets": {
+    // APP_CHECK_SECRET: random, at least 32 characters (`openssl rand -base64 48`).
+    // PLAY_INTEGRITY_*: Play Console → App integrity → Response encryption. To have Google
+    // decode tokens instead, replace both with GOOGLE_SERVICE_ACCOUNT (the key file's JSON);
+    // with "key-attestation", drop them.
+    "required": ["APP_CHECK_SECRET", "PLAY_INTEGRITY_DECRYPTION_KEY", "PLAY_INTEGRITY_VERIFICATION_KEY"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "app-check",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Per location and approximate: a guard against floods, not a quota. Exchanges are counted
+  // per IP (a device makes about two an hour); API requests per device, or per IP if unverified.
+  "ratelimits": [
+    { "name": "EXCHANGE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "API_LIMITER", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
+  ],
+
+  "env": {
+    // ---------------------------------------------------------------- dev
+    // Vars, secrets, D1 and rate limits are not inherited: each is repeated here.
+    "dev": {
+      "vars": {
+        "ENVIRONMENT": "development",
+        "APP_CHECK_ENFORCE": "true",
+        "APP_CHECK_PROOF_HOSTS": "",
+        "IOS_TEAM_ID": "ABCDE12345",
+        "IOS_BUNDLE_ID": "com.example.app",
+        "ANDROID_PACKAGE_NAME": "com.example.app",
+        // The app signing key's SHA-256 and the debug keystore's (`./gradlew signingReport`).
+        "ANDROID_CERT_SHA256": "",
+        "ANDROID_ATTESTATION": "play-integrity"
+      },
+      "secrets": {
+        // APP_CHECK_DEBUG_TOKENS: comma-separated, at least 32 characters each (`uuidgen`).
+        "required": ["APP_CHECK_SECRET", "APP_CHECK_DEBUG_TOKENS", "PLAY_INTEGRITY_DECRYPTION_KEY", "PLAY_INTEGRITY_VERIFICATION_KEY"]
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "app-check-dev",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "ratelimits": [
+        { "name": "EXCHANGE_LIMITER", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+        { "name": "API_LIMITER", "namespace_id": "2002", "simple": { "limit": 300, "period": 60 } }
+      ]
+    }
+  }
+}
