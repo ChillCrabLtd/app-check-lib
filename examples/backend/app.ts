@@ -54,6 +54,8 @@ async function route(appCheck: AppCheck, request: IncomingMessage, response: Ser
         host: header(request, 'host'),
         method: request.method ?? 'GET',
         path: pathname + url.search,
+        // Signed too, so a captured request cannot be sent with another account's credentials.
+        authorization: header(request, 'authorization'),
         // Read only once the signature checks out, then compared with the signed digest.
         body: async () => (body = await readBody(request, MAX_API_BODY_BYTES)),
       });

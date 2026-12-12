@@ -380,6 +380,50 @@ describe('iOS App Attest flow', () => {
     });
   });
 
+  it('reads the key record again before storing the counter', async () => {
+    const memory = new MemoryStore();
+    // Runs between the record's first read and the read just before the write.
+    let meanwhile: ((key: string) => Promise<void>) | undefined;
+    let reads = 0;
+    const store: AppCheckStore = {
+      get: async (key) => {
+        if (meanwhile && key.startsWith('ios:') && ++reads === 2) await meanwhile(key);
+        return memory.get(key);
+      },
+      put: (key, value, options) => memory.put(key, value, options),
+      delete: (key) => memory.delete(key),
+      add: (key, value, options) => memory.add(key, value, options),
+    };
+    const { appCheck } = setup({ store });
+    const device = await apple.createDevice(APP_ID);
+    let challenge = await challengeOf(appCheck);
+    const { token } = await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+    const { deviceId } = await appCheck.verifyToken(token);
+
+    // A refresh that stored a higher counter meanwhile: the counter does not move back.
+    meanwhile = async (key) => {
+      const record = JSON.parse((await memory.get(key))!);
+      await memory.put(key, JSON.stringify({ ...record, c: 1000 }));
+    };
+    challenge = await challengeOf(appCheck);
+    await appCheck.assertIos({ keyId: device.keyId, challenge, assertion: await device.assert(challenge) });
+    expect(JSON.parse((await memory.get(deviceId))!).c).toBe(1000);
+
+    // A key deleted meanwhile, to revoke it, stays deleted.
+    meanwhile = undefined;
+    const revoked = await apple.createDevice(APP_ID);
+    challenge = await challengeOf(appCheck);
+    const attested = await appCheck.attestIos({ keyId: revoked.keyId, challenge, attestation: await revoked.attest(challenge) });
+    const revokedId = (await appCheck.verifyToken(attested.token)).deviceId;
+    reads = 0;
+    meanwhile = (key) => memory.delete(key);
+    challenge = await challengeOf(appCheck);
+    await expect(appCheck.assertIos({ keyId: revoked.keyId, challenge, assertion: await revoked.assert(challenge) })).rejects.toMatchObject({
+      code: 'unknown_key',
+    });
+    expect(await memory.get(revokedId)).toBeNull();
+  });
+
   it('forgets idle keys after keyTtlSeconds and slides the expiry on use', async () => {
     const { appCheck, advance } = setup({}, { keyTtlSeconds: 1000 });
     const device = await apple.createDevice(APP_ID);

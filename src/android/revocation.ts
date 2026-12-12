@@ -12,6 +12,8 @@ const MAX_FRESH_SECONDS = 86_400;
 const RETRY_AFTER_SECONDS = 300;
 /** How long the stored copy stays available as a fallback for failed refreshes. */
 const STORE_TTL_SECONDS = 14 * 86_400;
+/** How old a copy that could not be refreshed may be for new attestations to be checked against it. */
+const MAX_ATTESTATION_COPY_AGE_MS = STORE_TTL_SECONDS * 1000;
 /** Spread over which instances refresh after the shared copy expires. */
 const REFRESH_JITTER_MS = 10 * 60 * 1000;
 /** A hung download must not hold an attestation request open. */
@@ -111,6 +113,19 @@ export class RevocationList {
       throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched', { cause: this.failure });
     }
     return this.view(nowMs);
+  }
+
+  /**
+   * Like `snapshot`, to check a new attestation against: a copy that could not be refreshed
+   * for 14 days no longer stands in for the list, which is `provider_unavailable` until it
+   * downloads again. (Refreshes of registered keys keep using any copy, revocations and all.)
+   */
+  async attestationSnapshot(store: AppCheckStore | undefined, nowMs: number): Promise<RevocationSnapshot> {
+    const snapshot = await this.snapshot(store, nowMs);
+    if (snapshot.fetchedAt !== undefined && nowMs - snapshot.fetchedAt > MAX_ATTESTATION_COPY_AGE_MS) {
+      throw new AppCheckError('provider_unavailable', 'attestation status list could not be refreshed for 14 days');
+    }
+    return snapshot;
   }
 
   /**

@@ -6,6 +6,7 @@
 //   let appCheck = AppCheckClient(baseURL: URL(string: "https://api.example.com/app-check")!)
 //
 //   var request = URLRequest(url: URL(string: "https://api.example.com/api/orders?page=2")!)
+//   request.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization") // signed too: set it first
 //   request = try await appCheck.authorized(request)   // adds X-App-Check and X-App-Check-Proof
 //   let (data, response) = try await URLSession.shared.data(for: request)
 //   // On a 401 whose error code starts with "token_", or is "proof_invalid" (the device clock may have
@@ -128,12 +129,16 @@ public actor AppCheckClient {
   }
 
   /// The headers to send with one API request: the token, plus a signature by the
-  /// device key over the host, method, path, time, a nonce and the body when the server
-  /// requires proofs. `authorized(_:)` fills in the arguments from a `URLRequest`.
+  /// device key over the host, method, path, time, a nonce, the body and the
+  /// `Authorization` header when the server requires proofs. `authorized(_:)` fills in the
+  /// arguments from a `URLRequest`.
   /// - Parameters:
   ///   - host: the host the request goes to, with the port unless it is 80 or 443, e.g. `api.example.com`.
   ///   - pathAndQuery: exactly what goes on the wire, percent-encoded, e.g. `/api/orders?page=2`.
-  public func headers(host: String, method: String, pathAndQuery: String, body: Data? = nil) async throws -> [String: String] {
+  ///   - authorization: the `Authorization` header the request is sent with, if any.
+  public func headers(
+    host: String, method: String, pathAndQuery: String, body: Data? = nil, authorization: String? = nil
+  ) async throws -> [String: String] {
     let (token, boundKeyId) = try await currentTokenAndKey()
     guard case .appAttest = provider, let keyId = boundKeyId else {
       return ["X-App-Check": token] // debug tokens are not bound to a device key
@@ -142,7 +147,8 @@ public actor AppCheckClient {
     let nonce = Self.base64URL(Data((0..<16).map { _ in UInt8.random(in: .min ... .max) }))
     let digest = Data(SHA256.hash(data: body ?? Data())).base64EncodedString()
     let message = Self.proofMessage(
-      host: host, method: method, pathAndQuery: pathAndQuery, timestamp: timestamp, nonce: nonce, bodyDigest: digest
+      host: host, method: method, pathAndQuery: pathAndQuery, timestamp: timestamp, nonce: nonce, bodyDigest: digest,
+      authorizationDigest: Self.authorizationDigest(authorization)
     )
     let assertion = try await service.generateAssertion(keyId, clientDataHash: Self.sha256(message))
     return [
@@ -154,14 +160,24 @@ public actor AppCheckClient {
   /// What a request proof signs, as the server's `createProofMessage` builds it. Test vector:
   /// host `API.Example.com:443`, method `post`, path `/api/orders?page=2`, timestamp
   /// 1700000000, nonce `AAECAwQFBgcICQoLDA0ODw`, body `{"item":42}` (digest
-  /// `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`) give a message whose SHA-256 is
-  /// `439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2`.
+  /// `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`), Authorization `Bearer user-token-1`
+  /// (digest `5Bfc8FqOuHyHa9m9aSa3A5PjwXvkbBwlirdlZ-OEg-k`) give a message whose SHA-256 is
+  /// `db9b4ed9fd398834f357e5e09b557ef63ea0ac266016860593babc2a7de7abad`.
   static func proofMessage(
-    host: String, method: String, pathAndQuery: String, timestamp: Int, nonce: String, bodyDigest: String
+    host: String, method: String, pathAndQuery: String, timestamp: Int, nonce: String, bodyDigest: String,
+    authorizationDigest: String
   ) -> String {
     [
       "app-check-proof:v1", canonicalHost(host), method.uppercased(), pathAndQuery, String(timestamp), nonce, bodyDigest,
+      authorizationDigest,
     ].joined(separator: "\n")
+  }
+
+  /// The line a proof signs for the `Authorization` header, as the server's `proofAuthorizationDigest`
+  /// computes it: base64url (unpadded) SHA-256 of the value without surrounding spaces and tabs; of
+  /// zero bytes without the header. Its value for no header is `47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU`.
+  static func authorizationDigest(_ authorization: String?) -> String {
+    base64URL(sha256((authorization ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " \t"))))
   }
 
   /// Lower case, no trailing dot, no port when it is 80 or 443: the form the server compares.
@@ -177,7 +193,9 @@ public actor AppCheckClient {
     return "\(name):\(port)"
   }
 
-  /// Returns `request` with the app check headers added. Set the body before calling this.
+  /// Returns `request` with the app check headers added. Set the body and the `Authorization`
+  /// header on the request before calling this: the proof signs both. (An `Authorization` set
+  /// only in the session's configuration is not on the request, and would be signed as absent.)
   /// The URL may be rewritten to the percent-encoding the server sees, so send the returned request.
   public func authorized(_ request: URLRequest) async throws -> URLRequest {
     // Without `.` and `..` segments, which servers remove before comparing paths.
@@ -199,7 +217,8 @@ public actor AppCheckClient {
     var signed = request
     signed.url = target
     let headers = try await headers(
-      host: host, method: request.httpMethod ?? "GET", pathAndQuery: pathAndQuery, body: request.httpBody
+      host: host, method: request.httpMethod ?? "GET", pathAndQuery: pathAndQuery, body: request.httpBody,
+      authorization: request.value(forHTTPHeaderField: "Authorization")
     )
     for (name, value) in headers { signed.setValue(value, forHTTPHeaderField: name) }
     return signed

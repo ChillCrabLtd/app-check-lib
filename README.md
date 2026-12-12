@@ -33,7 +33,7 @@ npm run example:backend
 The backend has two parts and works with any framework:
 
 - `POST /app-check/<route>` → `appCheck.handle(route, body)`
-- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, host, method, path, body })`; on failure → `appCheck.errorResult(error)`
+- API routes → `appCheck.verifyToken(header)`, then `appCheck.verifyProof(caller, { proof, host, method, path, body, authorization })` (`body` is required: `'unchecked'` skips comparing it; `authorization` is the request's `Authorization` header, which the proof signs); on failure → `appCheck.errorResult(error)`
 
 With standard `Request`/`Response`: `appCheck.fetch(request, { basePath })` and `appCheck.verifyRequest(request)`.
 
@@ -82,7 +82,8 @@ TestFlight and Play internal testing work with the production configuration; on 
 - [ ] Rate limits per IP on `/app-check/*` and per `caller.deviceId` on the API.
 - [ ] `oneTimeProofs` (with a shared store), or idempotency keys on non-idempotent operations: otherwise a captured request can be replayed within `proofMaxAgeSeconds`.
 - [ ] `proofHosts` behind a proxy that rewrites `Host`, and on every service when several verify tokens (with `tokenKeys`).
-- [ ] `onEvent` logs rejections; `exposeErrorDetails` is off.
+- [ ] `onEvent` logs rejections and alerts on `warning`s; `exposeErrorDetails` is off.
+- [ ] Android with Play Integrity: `hardwareKey` (client: `attestKey = true`), so a device key cannot be copied off the device.
 - [ ] Daily Play Integrity attestations stay within the app's quota. With `googleApi`, decodes have a quota too: protect it with `hardwareKey` or the per-IP limit above, and cap it with `maxDecodesPerMinute`.
 
 ## License

@@ -7,6 +7,11 @@
  * Keys the library uses: `ios:<keyId>` and `android:<keyId>` (device key records, JSON),
  * `challenge:<id>` (used challenges), `proof:<deviceId>:<nonce>` (used proof nonces) and
  * `android-attestation-status` (the status list).
+ *
+ * A device key record is stored under the `deviceId` of its tokens, so `delete(deviceId)`
+ * stops that key from refreshing tokens. Tokens already issued stay valid until they
+ * expire (`tokenTtlSeconds`), and the app can attest a new key, which gets a new
+ * `deviceId`: to shut someone out for good, block their account, not a device ID.
  */
 export interface AppCheckStore {
   /** The value, or null when the key is absent or expired. */
@@ -23,14 +28,27 @@ export interface AppCheckStore {
   add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
 }
 
+/** Entries each write checks for expiry, so that expired ones go without a full sweep. */
+const SWEEP_PER_WRITE = 2;
+
+interface MemoryEntry {
+  value: string;
+  /** Unix ms. */
+  expiresAt: number;
+}
+
 /**
  * In-process store for tests, local development and single-instance servers.
  * Not suitable when several instances serve the same app: they would not see each other's keys.
  */
 export class MemoryStore implements AppCheckStore {
-  private readonly entries = new Map<string, { value: string; expiresAt: number }>();
-  /** Every 1024th write sweeps out expired entries. */
-  private writes = 0;
+  private readonly entries = new Map<string, MemoryEntry>();
+  /**
+   * Where the sweep for expired entries stands. Each write moves it on by a few entries, and
+   * a write adds at most one, so the sweep keeps coming round without ever scanning the
+   * whole map at once.
+   */
+  private sweep?: Iterator<[string, MemoryEntry]>;
 
   /** `now`: clock override for tests, Unix milliseconds. */
   constructor(private readonly now: () => number = Date.now) {}
@@ -62,11 +80,19 @@ export class MemoryStore implements AppCheckStore {
   }
 
   private set(key: string, value: string, ttlSeconds: number | undefined): void {
-    this.entries.set(key, { value, expiresAt: ttlSeconds === undefined ? Infinity : this.now() + ttlSeconds * 1000 });
-    // Entries nobody reads again would otherwise stay forever.
-    if (++this.writes % 1024 === 0) {
-      const now = this.now();
-      for (const [name, entry] of this.entries) if (entry.expiresAt <= now) this.entries.delete(name);
+    const now = this.now();
+    this.entries.set(key, { value, expiresAt: ttlSeconds === undefined ? Infinity : now + ttlSeconds * 1000 });
+    // Entries nobody reads again would otherwise stay forever. A Map iterator carries on
+    // past deletions and on to entries added since it started.
+    for (let i = 0; i < SWEEP_PER_WRITE; i++) {
+      this.sweep ??= this.entries.entries();
+      const next = this.sweep.next();
+      if (next.done) {
+        this.sweep = undefined;
+        break;
+      }
+      const [name, entry] = next.value;
+      if (entry.expiresAt <= now) this.entries.delete(name);
     }
   }
 }

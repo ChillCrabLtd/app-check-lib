@@ -1,5 +1,6 @@
 // Request proofs: a signature by the token's device key over each API request (host,
-// method, path, time, nonce and body digest), so a token is useless off its device.
+// method, path, time, nonce, body digest and Authorization header), so a token is useless
+// off its device.
 
 import { parseAuthenticatorData } from './ios/authenticator-data';
 import { AppCheckError } from './errors';
@@ -13,7 +14,12 @@ import { ecdsaDerToRaw } from './util/der';
 const MAX_PROOF_LENGTH = 1024;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
-/** An API request whose proof `verifyProof` checks. */
+/**
+ * An API request whose proof `verifyProof` checks. Of the headers, a proof signs only
+ * `Authorization`, so a captured request cannot be sent again with another account's
+ * credentials. Credentials in other headers, such as cookies, are not bound: keep them in
+ * `Authorization` (or in the path, query or body, which are signed too).
+ */
 export interface ProofInput {
   /** The proof header value: `<timestamp>.<nonce>.<bodyDigest>.<signature>`. */
   proof: string | null | undefined;
@@ -25,16 +31,32 @@ export interface ProofInput {
    * requests for other hosts never reach it (whoever replays a proof also picks `Host`).
    */
   host?: string;
-  /** The HTTP method; any case. */
+  /**
+   * The HTTP method; any case. It must be the method the request is routed by: as other
+   * headers are not signed, none (such as `X-HTTP-Method-Override`) may change it on routes
+   * that check proofs.
+   */
   method: string;
-  /** Path and query string exactly as requested, e.g. `/api/orders?page=2`. */
+  /**
+   * Path and query string exactly as requested, e.g. `/api/orders?page=2`. Likewise the one
+   * the request is routed by, which no header (such as `X-Original-URL`) may change.
+   */
   path: string;
   /**
-   * The request body, or a function that reads it; only consulted once the signature
-   * checks out. Leave undefined to rely on the signed digest without comparing it to
-   * the body (for streamed uploads the handler hashes itself).
+   * The request body, compared with the digest the proof signs: its bytes, `null` when
+   * there is none, or a function that reads it, called only once the signature checks out.
+   * Required, so the comparison is never skipped by mistake. `'unchecked'` relies on the
+   * signed digest without comparing it, for streamed uploads that the handler hashes
+   * itself and compares with the digest in the proof header.
    */
-  body?: Uint8Array | null | (() => Promise<Uint8Array>);
+  body: Uint8Array | null | (() => Promise<Uint8Array>) | 'unchecked';
+  /**
+   * The request's `Authorization` header, which the proof signs: `null` or `undefined` when
+   * there is none. Required, like `body`, so it is never left out by mistake. It must be the
+   * value the client sent (ASCII, as Node decodes other bytes differently): behind a gateway
+   * that removes or replaces the header, pass the original value on to this service.
+   */
+  authorization: string | null | undefined;
 }
 
 /** What one request proof signs. */
@@ -51,6 +73,8 @@ export interface ProofMessageInput {
   nonce: string;
   /** Base64 or base64url SHA-256 of the body, exactly as sent in the proof header. */
   bodyDigest: string;
+  /** `proofAuthorizationDigest` of the request's `Authorization` header. */
+  authorizationDigest: string;
 }
 
 export interface ProofCheckOptions {
@@ -84,7 +108,8 @@ export function canonicalProofHost(host: string): string {
 /**
  * The exact string a client signs for one request. Lines: a version label, the
  * canonical host, the upper-case method, the path with query, the Unix timestamp, the
- * nonce, and the SHA-256 of the body (of zero bytes when there is none).
+ * nonce, the SHA-256 of the body (of zero bytes when there is none), and the SHA-256 of
+ * the `Authorization` header (`proofAuthorizationDigest`).
  */
 export function createProofMessage(input: ProofMessageInput): string {
   return [
@@ -95,6 +120,7 @@ export function createProofMessage(input: ProofMessageInput): string {
     String(input.timestamp),
     input.nonce,
     input.bodyDigest,
+    input.authorizationDigest,
   ].join('\n');
 }
 
@@ -104,6 +130,21 @@ export function createProofMessage(input: ProofMessageInput): string {
  * Pure computation unless `body` has to be read or `remember` is given.
  */
 export async function verifyProof(token: VerifiedAppToken, input: ProofInput, options: ProofCheckOptions): Promise<void> {
+  // Checked first, so a call without the body fails with debug tokens too, during development.
+  // Any kind of byte array will do: the point is not to forget the body.
+  const { body } = input as { body: unknown };
+  const bytes = ArrayBuffer.isView(body) || body instanceof ArrayBuffer;
+  if (!(body === null || body === 'unchecked' || bytes || typeof body === 'function')) {
+    throw new AppCheckError(
+      'misconfigured',
+      "verifyProof needs the request body: its bytes, null, a function that reads it, or 'unchecked'",
+    );
+  }
+  // Present, even when undefined: Node gives undefined for a header that is not there.
+  const { authorization } = input as { authorization: unknown };
+  if (!('authorization' in input) || !(authorization === null || authorization === undefined || typeof authorization === 'string')) {
+    throw new AppCheckError('misconfigured', 'verifyProof needs the Authorization header of the request: null when there is none');
+  }
   // A debug token is bound to a debug secret, not to a device key: there is nothing to prove.
   if (token.debug) return;
   if (!input.proof) throw new AppCheckError('proof_missing');
@@ -126,13 +167,22 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
       : [requestHost];
   if (hosts.length === 0) throw new AppCheckError('proof_invalid', 'request host is missing');
 
+  const authorizationDigest = await proofAuthorizationDigest(input.authorization);
   let valid = false;
   try {
     const key = await importP256PublicKey(base64Decode(token.proofKey));
     const signature = base64Decode(signatureText);
     for (const host of hosts) {
       const message = utf8(
-        createProofMessage({ host, method: input.method, path: input.path, timestamp: timestampText, nonce, bodyDigest }),
+        createProofMessage({
+          host,
+          method: input.method,
+          path: input.path,
+          timestamp: timestampText,
+          nonce,
+          bodyDigest,
+          authorizationDigest,
+        }),
       );
       valid =
         token.platform === 'ios'
@@ -145,15 +195,15 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
   }
   if (!valid) throw new AppCheckError('proof_invalid', 'proof signature is invalid');
 
-  if (input.body !== undefined) {
-    const body = typeof input.body === 'function' ? await input.body() : (input.body ?? new Uint8Array(0));
+  if (input.body !== 'unchecked') {
+    const received = typeof input.body === 'function' ? await input.body() : (input.body ?? new Uint8Array(0));
     let claimed: Uint8Array;
     try {
       claimed = base64Decode(bodyDigest);
     } catch {
       throw new AppCheckError('proof_invalid', 'proof is malformed');
     }
-    if (!equalBytes(await sha256(body), claimed)) {
+    if (!equalBytes(await sha256(received), claimed)) {
       throw new AppCheckError('proof_invalid', 'request body does not match the signed digest');
     }
   }
@@ -168,6 +218,15 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
 /** Digest to put in a proof for the given body. */
 export async function proofBodyDigest(body?: Uint8Array | null): Promise<string> {
   return base64UrlEncode(await sha256(body ?? new Uint8Array(0)));
+}
+
+/**
+ * The line a proof signs for the `Authorization` header: base64url (unpadded) SHA-256 of
+ * its UTF-8 value without surrounding spaces and tabs, which HTTP does not keep. A request
+ * without the header counts as an empty value. Clients compute it from the header they send.
+ */
+export async function proofAuthorizationDigest(authorization?: string | null): Promise<string> {
+  return base64UrlEncode(await sha256(utf8((authorization ?? '').replace(/^[ \t]+|[ \t]+$/g, ''))));
 }
 
 /** Android signs with java.security.Signature (DER); raw r||s is accepted too. */

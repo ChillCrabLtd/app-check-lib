@@ -60,7 +60,7 @@ export interface AppCheckConfig {
    * with one challenge are only refused reliably when the store implements `add`.
    */
   oneTimeChallenges?: boolean;
-  /** `iss` claim of issued tokens. Default "app-check". */
+  /** `iss` claim of issued tokens: 1 to 256 printable ASCII characters, without `"` or `\`. Default "app-check". */
   issuer?: string;
   /**
    * How far a request proof's timestamp may be from the server's clock, either way.
@@ -117,7 +117,10 @@ export interface TokenKeysConfig {
 export interface IosConfig {
   /** The 10-character App ID prefix (usually the Team ID). */
   teamId: string;
-  /** The app's bundle ID, or several; each makes an accepted App ID `<teamId>.<bundleId>`. Debug tokens name the first. */
+  /**
+   * The app's bundle ID, or several; each makes an accepted App ID `<teamId>.<bundleId>`.
+   * Debug tokens name the first. Up to 255 letters, digits, `.`, `_` or `-`, as is `packageName`.
+   */
   bundleId: string | string[];
   /**
    * Accept keys from the App Attest development environment (debug builds).
@@ -256,6 +259,11 @@ export interface KeyAttestationConfig {
    * Google's attestation certificate status list, fetched about once a day.
    * Pass `false` to skip revocation checks (not recommended: leaked attestation
    * keys are only caught through this list).
+   *
+   * When the list cannot be refreshed, the last copy stays in use, and `onEvent` gets a
+   * `warning` once it is 3 days old: alert on it. Once it is 14 days old, new attestations
+   * fail with `provider_unavailable` until the list downloads again, while registered keys
+   * keep refreshing against that last copy.
    */
   revocationList?: false | { fetch?: typeof fetch; url?: string };
   /**
@@ -313,12 +321,18 @@ export interface PlayIntegrityConfig {
    * and one of the configured apps and signing certificates, which a verdict relayed
    * from another device cannot change. Unset by default; `{}` turns it on. Keys
    * registered without a chain must attest again at their next refresh.
+   *
+   * Recommended. Without it, the server cannot tell a hardware key from a software one:
+   * whoever passes the verdict once (on a compromised device, say) can use a key that
+   * can be copied, and refresh tokens with it from anywhere until `reattestAfterSeconds`.
    */
   hardwareKey?: PlayIntegrityHardwareKeyConfig;
   /**
    * How long a key registered through Play Integrity may keep refreshing tokens before
    * the app must request a new verdict. Default 30 days. Each attestation costs one
    * Play Integrity request from the app's daily quota (10,000 by default).
+   * Without `hardwareKey`, this is also how long a copied key stays usable: consider a
+   * few days instead, if the quota allows.
    */
   reattestAfterSeconds?: number;
   /**
@@ -338,7 +352,7 @@ export interface PlayIntegrityHardwareKeyConfig {
   requireStrongBox?: boolean;
   /** Only accept attestation keys from Remote Key Provisioning; see `KeyAttestationConfig`. Default false. */
   requireRemoteProvisioning?: boolean;
-  /** Google's attestation certificate status list; `false` to skip. See `KeyAttestationConfig`. */
+  /** Google's attestation certificate status list; `false` to skip. See `KeyAttestationConfig`, also for when it cannot be refreshed. */
   revocationList?: false | { fetch?: typeof fetch; url?: string };
   /** Trust anchor override (PEM or DER) for tests. Defaults to Google's hardware attestation roots. */
   rootCertificates?: Array<string | Uint8Array>;

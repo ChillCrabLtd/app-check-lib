@@ -708,6 +708,49 @@ describe('Android key attestation flow', () => {
       expect(events.at(-1)).toMatchObject({ ok: true, warning: expect.stringContaining('unavailable') });
     });
 
+    it('refuses new attestations once the last copy is 14 days old', async () => {
+      const { state, fetcher } = statusServer({});
+      const events: AppCheckEvent[] = [];
+      const { appCheck, advance } = setup({ revocationList: { fetch: fetcher } }, { onEvent: (event) => events.push(event) });
+      let challenge = await challengeOf(appCheck);
+      const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
+
+      state.fail = true;
+      advance(13 * 86_400);
+      await expect(attempt(appCheck)).resolves.toBeDefined();
+      advance(2 * 86_400);
+      await expect(attempt(appCheck)).rejects.toMatchObject({ code: 'provider_unavailable', status: 503 });
+      // Registered keys keep refreshing against the last copy, and say so.
+      challenge = await challengeOf(appCheck);
+      await expect(appCheck.assertAndroid({ keyId: keyId!, challenge, signature: await key.sign(challenge) })).resolves.toBeDefined();
+      expect(events.at(-1)).toMatchObject({ ok: true, warning: expect.stringContaining('could not be refreshed') });
+
+      state.fail = false;
+      advance(301);
+      await expect(attempt(appCheck)).resolves.toBeDefined();
+    });
+
+    it('keeps applying the revocations in the last copy to refreshes, however old it is', async () => {
+      const { state, fetcher } = statusServer({});
+      const { appCheck, advance } = setup({ revocationList: { fetch: fetcher } });
+      let challenge = await challengeOf(appCheck);
+      const key = await keystore.createKey({ challenge, signatureDigest: DIGEST });
+      const { keyId } = await appCheck.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) });
+
+      // The next list revokes the device's attestation key; then Google is unreachable for weeks.
+      state.entries = { a03: { status: 'REVOKED' } };
+      advance(86_401);
+      await expect(attempt(appCheck)).rejects.toMatchObject(rejected('revoked'));
+      state.fail = true;
+      advance(15 * 86_400);
+      challenge = await challengeOf(appCheck);
+      await expect(appCheck.assertAndroid({ keyId: keyId!, challenge, signature: await key.sign(challenge) })).rejects.toMatchObject({
+        code: 'reattestation_required',
+        message: expect.stringContaining('revoked'),
+      });
+    });
+
     it('fails closed without any copy, and keeps using the last copy when a refresh fails', async () => {
       const { state, fetcher } = statusServer({ a03: { status: 'REVOKED' } });
       state.fail = true;

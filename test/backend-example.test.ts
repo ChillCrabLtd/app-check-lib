@@ -46,9 +46,19 @@ async function challenge(): Promise<string> {
   return (await post('/app-check/challenge', {})).body.challenge;
 }
 
-async function call(token: string, sign: ((message: string) => Promise<string>) | undefined, method: string, path: string, body?: string) {
+async function call(
+  token: string,
+  sign: ((message: string) => Promise<string>) | undefined,
+  method: string,
+  path: string,
+  body?: string,
+  authorization?: { signed: string; sent: string },
+) {
   const headers: Record<string, string> = { 'x-app-check': token, 'content-type': 'application/json' };
-  if (sign) headers['x-app-check-proof'] = await makeProof(sign, { host: new URL(base).host, method, path, body });
+  if (authorization) headers.authorization = authorization.sent;
+  if (sign) {
+    headers['x-app-check-proof'] = await makeProof(sign, { host: new URL(base).host, method, path, body, authorization: authorization?.signed });
+  }
   const response = await fetch(base + path, { method, headers, body });
   return { status: response.status, body: (await response.json()) as any };
 }
@@ -83,6 +93,12 @@ describe('example backend (node:http)', () => {
 
     const order = await call(exchange.body.token, key.sign, 'POST', '/api/orders', '{"item":42}');
     expect(order).toMatchObject({ status: 201, body: { device: `android:${exchange.body.keyId}`, order: { item: 42 } } });
+
+    // The proof signs the Authorization header the app sent, and no other.
+    const signed = { signed: 'Bearer user-1', sent: 'Bearer user-1' };
+    expect(await call(exchange.body.token, key.sign, 'POST', '/api/orders', '{"item":42}', signed)).toMatchObject({ status: 201 });
+    const swapped = await call(exchange.body.token, key.sign, 'POST', '/api/orders', '{"item":42}', { ...signed, sent: 'Bearer user-2' });
+    expect([swapped.status, swapped.body.error.code]).toEqual([401, 'proof_invalid']);
 
     const second = await challenge();
     const refreshed = await post('/app-check/android/assert', { keyId: exchange.body.keyId, challenge: second, signature: await key.sign(second) });

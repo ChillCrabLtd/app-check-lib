@@ -15,6 +15,7 @@ export interface VerifiedAppToken {
   /**
    * Stable per-install identifier derived from the device key (`ios:<keyId>` / `android:<keyId>`).
    * For debug tokens it identifies the debug secret instead (`debug:<fingerprint>`).
+   * The key's record is stored under it: see `AppCheckStore` for revoking a key.
    */
   deviceId: string;
   /**
@@ -59,8 +60,11 @@ interface JwtPayload {
   exp: number;
 }
 
-/** Issued tokens are a few hundred characters; longer input is refused unparsed. */
-const MAX_TOKEN_LENGTH = 1024;
+/**
+ * Issued tokens are usually about 500 characters, and stay near 1,200 with the longest
+ * issuer and app ID `createAppCheck` accepts; longer input is refused unparsed.
+ */
+const MAX_TOKEN_LENGTH = 2048;
 
 /** Issues and verifies the JWTs (HS256 or ES256) that stand in for an attestation on every API request. */
 export class TokenService {

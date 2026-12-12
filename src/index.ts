@@ -32,7 +32,7 @@ export type {
 export { AppCheckError, isAppCheckError } from './errors';
 export type { AppCheckErrorCode } from './errors';
 export type { Platform, VerifiedAppToken } from './token';
-export { canonicalProofHost, createProofMessage, proofBodyDigest } from './proof';
+export { canonicalProofHost, createProofMessage, proofAuthorizationDigest, proofBodyDigest } from './proof';
 export type { ProofInput, ProofMessageInput } from './proof';
 
 export { MemoryStore } from './store';

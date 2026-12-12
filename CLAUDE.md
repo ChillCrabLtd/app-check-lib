@@ -20,7 +20,7 @@ npm run typecheck && npm test && npm run build && node scripts/smoke.mjs
 
 - Routes and request fields: `src/app-check.ts` (`handle`, `ROUTES`), `src/config.ts` (`AppCheckRoute`), the Kotlin and Swift clients in `examples/`. The clients are not compiled in CI.
 - Do not change `app-check-proof:v1`, `app-check:play-integrity:v1`, `app-check:challenge:v1:` or the token issuer `'app-check'`: clients and issued tokens depend on them.
-- Proof message: `createProofMessage` in `src/proof.ts` and the Swift and Kotlin clients. The test vector in `test/proof.test.ts` is repeated in the clients' comments.
+- Proof message: `createProofMessage` and `proofAuthorizationDigest` in `src/proof.ts` and the Swift and Kotlin clients. The test vector in `test/proof.test.ts` is repeated in the clients' comments.
 - Stored key records (`IosKeyRecord`, `AndroidKeyRecord`): old records must keep working or get `reattestation_required`.
 - Package name `@chillcrab/app-check` also appears in `tsconfig.json`, `vitest.config.ts`, `examples/backend` and `ci.yml`.
 

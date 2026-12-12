@@ -4,6 +4,7 @@ import {
   canonicalProofHost,
   createAppCheck,
   createProofMessage,
+  proofAuthorizationDigest,
   proofBodyDigest,
   type AppCheck,
   type AppCheckConfig,
@@ -62,8 +63,9 @@ beforeAll(async () => {
   android = { key, token: (await service.attestAndroidKeyAttestation({ challenge, certificateChain: key.chain, signature: await key.sign(challenge) })).token };
 });
 
-const request = { host: PROOF_HOST, method: 'POST', path: '/api/orders?page=2', body: '{"item":42}' };
-const target = { host: request.host, method: request.method, path: request.path };
+const request = { host: PROOF_HOST, method: 'POST', path: '/api/orders?page=2', body: '{"item":42}', authorization: 'Bearer user-1' };
+// Opts out of the body comparison: the signed digest is still covered by the signature.
+const target = { host: request.host, method: request.method, path: request.path, body: 'unchecked' as const, authorization: request.authorization };
 
 describe('request proofs', () => {
   it('accept a request signed by the token\'s App Attest key', async () => {
@@ -120,6 +122,31 @@ describe('request proofs', () => {
     await expect(service.verifyProof(token, { proof: renonced, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
   });
 
+  it('require the body, or an explicit opt-out', async () => {
+    const token = await service.verifyToken(android.token);
+    const proof = await makeProof(android.key.sign, request);
+    // Leaving the body out is a bug in the server, not in the request: it must not skip the comparison.
+    for (const body of [undefined, request.body, 42]) {
+      await expect(service.verifyProof(token, { proof, ...target, body: body as never })).rejects.toMatchObject({
+        code: 'misconfigured',
+        status: 500,
+      });
+    }
+    // Reported with debug tokens too, so it shows up in development.
+    const debugToken = 'debug-token-debug-token-debug-token-0001';
+    const development = createAppCheck({ ...config, debugTokens: [debugToken] });
+    const debug = await development.verifyToken((await development.exchangeDebugToken({ debugToken, platform: 'android' })).token);
+    await expect(development.verifyProof(debug, { proof: undefined, ...target, body: undefined as never })).rejects.toMatchObject({
+      code: 'misconfigured',
+    });
+    await expect(development.verifyProof(debug, { proof: undefined, ...target, body: null })).resolves.toBeUndefined();
+    // Any kind of byte array will do.
+    const bytes = utf8(request.body);
+    for (const body of [bytes.slice().buffer, Buffer.from(bytes), new DataView(bytes.slice().buffer)]) {
+      await expect(service.verifyProof(token, { proof, ...target, body: body as never })).resolves.toBeUndefined();
+    }
+  });
+
   it('only reads the body after the signature checks out', async () => {
     const token = await service.verifyToken(android.token);
     let reads = 0;
@@ -139,7 +166,7 @@ describe('request proofs', () => {
   it('expire', async () => {
     const token = await service.verifyToken(android.token);
     const now = Math.floor(clock / 1000);
-    const input = { host: PROOF_HOST, method: 'GET', path: '/api/me' };
+    const input = { host: PROOF_HOST, method: 'GET', path: '/api/me', authorization: null };
     // Default proofMaxAgeSeconds: 60.
     for (const [offset, ok] of [[-59, true], [60, true], [-61, false], [61, false], [-299, false]] as const) {
       const proof = await makeProof(android.key.sign, { ...input, timestamp: now + offset });
@@ -176,14 +203,59 @@ describe('request proofs', () => {
       timestamp: 1700000000,
       nonce: 'AAECAwQFBgcICQoLDA0ODw',
       bodyDigest: 'vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=',
+      authorizationDigest: await proofAuthorizationDigest(' Bearer user-token-1\t'),
     });
     expect(message).toBe(
-      'app-check-proof:v1\napi.example.com\nPOST\n/api/orders?page=2\n1700000000\nAAECAwQFBgcICQoLDA0ODw\nvHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=',
+      'app-check-proof:v1\napi.example.com\nPOST\n/api/orders?page=2\n1700000000\nAAECAwQFBgcICQoLDA0ODw\nvHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=\n5Bfc8FqOuHyHa9m9aSa3A5PjwXvkbBwlirdlZ-OEg-k',
     );
     expect(Buffer.from(await sha256(utf8(message))).toString('hex')).toBe(
-      '439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2',
+      'db9b4ed9fd398834f357e5e09b557ef63ea0ac266016860593babc2a7de7abad',
     );
     expect(Buffer.from(await sha256(utf8(request.body))).toString('base64')).toBe('vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=');
+    // Without an Authorization header: the digest of zero bytes.
+    expect(await proofAuthorizationDigest(null)).toBe('47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU');
+    expect(await proofAuthorizationDigest(undefined)).toBe(await proofAuthorizationDigest(''));
+  });
+
+  it('bind the Authorization header', async () => {
+    const token = await service.verifyToken(android.token);
+    const body = utf8(request.body);
+    const signed = await makeProof(android.key.sign, request);
+    await expect(service.verifyProof(token, { proof: signed, ...request, body })).resolves.toBeUndefined();
+    // HTTP drops surrounding spaces and tabs, so they do not count.
+    await expect(service.verifyProof(token, { proof: signed, ...request, body, authorization: ` ${request.authorization}\t` })).resolves.toBeUndefined();
+    // Another account's credentials, or none, with a proof signed for these.
+    for (const authorization of ['Bearer user-2', 'bearer user-1', null, undefined]) {
+      await expect(service.verifyProof(token, { proof: signed, ...request, body, authorization })).rejects.toMatchObject({
+        code: 'proof_invalid',
+      });
+    }
+    // Credentials added to a proof signed without any.
+    const anonymous = await makeProof(android.key.sign, { ...request, authorization: null });
+    await expect(service.verifyProof(token, { proof: anonymous, ...request, body, authorization: null })).resolves.toBeUndefined();
+    await expect(service.verifyProof(token, { proof: anonymous, ...request, body })).rejects.toMatchObject({ code: 'proof_invalid' });
+    // On iOS too, where the proof is an App Attest assertion.
+    const ios = await service.verifyToken(otherIos.token);
+    const assertion = await makeProof((message) => otherIos.device.assert(message), request);
+    await expect(service.verifyProof(ios, { proof: assertion, ...request, body, authorization: 'Bearer user-2' })).rejects.toMatchObject({
+      code: 'proof_invalid',
+    });
+    // From a Request, verifyRequest reads the header itself.
+    const url = `https://${PROOF_HOST}${request.path}`;
+    const send = (authorization: string) =>
+      service.verifyRequest(
+        new Request(url, { method: 'POST', headers: { 'x-app-check': android.token, 'x-app-check-proof': signed, authorization }, body: request.body }),
+      );
+    await expect(send(request.authorization)).resolves.toBeDefined();
+    await expect(send('Bearer user-2')).rejects.toMatchObject({ code: 'proof_invalid' });
+    // A proof in the earlier format, without the Authorization line, is refused.
+    const [timestamp, nonce, digest] = signed.split('.');
+    const v1 = `app-check-proof:v1\n${PROOF_HOST}\nPOST\n${request.path}\n${timestamp}\n${nonce}\n${digest}`;
+    const old = `${timestamp}.${nonce}.${digest}.${await android.key.sign(v1)}`;
+    await expect(service.verifyProof(token, { proof: old, ...request, body })).rejects.toMatchObject({ code: 'proof_invalid' });
+    // Leaving the header out of the call is a bug in the server.
+    const { authorization: _, ...forgotten } = { proof: signed, ...request, body };
+    await expect(service.verifyProof(token, forgotten as never)).rejects.toMatchObject({ code: 'misconfigured' });
   });
 
   it('canonicalise hosts', () => {
@@ -211,15 +283,19 @@ describe('request proofs', () => {
     // Behind a proxy that rewrites Host, or with no host at all: the list is what counts.
     const proof = await makeProof(android.key.sign, request);
     await expect(strict.verifyProof(token, { proof, ...target, host: 'backend:3000' })).resolves.toBeUndefined();
-    await expect(strict.verifyProof(token, { proof, method: target.method, path: target.path })).resolves.toBeUndefined();
+    await expect(strict.verifyProof(token, { proof, method: target.method, path: target.path, body: 'unchecked', authorization: target.authorization })).resolves.toBeUndefined();
     const url = `http://backend:3000${request.path}`;
     const proxied = () =>
-      new Request(url, { method: 'POST', headers: { 'x-app-check': android.token, 'x-app-check-proof': proof }, body: request.body });
+      new Request(url, {
+        method: 'POST',
+        headers: { 'x-app-check': android.token, 'x-app-check-proof': proof, authorization: request.authorization },
+        body: request.body,
+      });
     await expect(strict.verifyRequest(proxied())).resolves.toBeDefined();
     // Without the list, verifyRequest takes the original host as an option.
     await expect(service.verifyRequest(proxied())).rejects.toMatchObject({ code: 'proof_invalid' });
     await expect(service.verifyRequest(proxied(), { host: PROOF_HOST })).resolves.toBeDefined();
-    await expect(service.verifyProof(token, { proof, method: target.method, path: target.path })).rejects.toMatchObject({
+    await expect(service.verifyProof(token, { proof, method: target.method, path: target.path, body: 'unchecked', authorization: target.authorization })).rejects.toMatchObject({
       code: 'proof_invalid',
       message: expect.stringContaining('host is missing'),
     });
@@ -299,6 +375,7 @@ describe('proofs over HTTP', () => {
   const headers = (token: string, proof?: string): Record<string, string> => ({
     'x-app-check': token,
     'content-type': 'application/json',
+    authorization: request.authorization,
     ...(proof ? { 'x-app-check-proof': proof } : {}),
   });
 
@@ -308,7 +385,7 @@ describe('proofs over HTTP', () => {
     await expect(service.verifyRequest(ok)).resolves.toMatchObject({ deviceId: expect.stringMatching(/^android:/) });
     expect(await ok.json()).toEqual({ item: 42 });
 
-    const get = { method: 'GET', path: '/api/me' };
+    const get = { method: 'GET', path: '/api/me', authorization: request.authorization };
     const iosProof = await makeProof((message) => ios.device.assert(message), get);
     await expect(
       service.verifyRequest(new Request(`https://api.example.com${get.path}`, { headers: headers(ios.token, iosProof) })),
@@ -332,7 +409,7 @@ describe('proofs over HTTP', () => {
   });
 
   it('can skip the body comparison for streamed uploads', async () => {
-    const upload = { method: 'POST', path: '/upload/blob', body: 'x'.repeat(10_000) };
+    const upload = { method: 'POST', path: '/upload/blob', body: 'x'.repeat(10_000), authorization: request.authorization };
     const proof = await makeProof(android.key.sign, upload);
     const sent = new Request(`https://api.example.com${upload.path}`, { method: 'POST', headers: headers(android.token, proof), body: 'y' });
     await expect(service.verifyRequest(sent, { verifyBody: false })).resolves.toMatchObject({ platform: 'android' });

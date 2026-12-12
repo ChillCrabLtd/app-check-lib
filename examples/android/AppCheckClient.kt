@@ -21,7 +21,8 @@
 //   val appCheck = AppCheckClient(context, baseUrl, attestation = Attestation.KeyAttestation)
 //
 //   // With OkHttp. A network interceptor signs every attempt, including OkHttp's own retries and
-//   // redirects, so each carries a fresh proof for the URL it actually goes to:
+//   // redirects, so each carries a fresh proof for the URL it actually goes to, and for the
+//   // Authorization header it carries (set by an application interceptor or an Authenticator):
 //   val client = OkHttpClient.Builder().addNetworkInterceptor { chain ->
 //       val request = chain.request()
 //       val body = request.body?.let { Buffer().also(it::writeTo).readByteArray() }
@@ -30,7 +31,8 @@
 //       val pathAndQuery = url.encodedPath + (query?.let { "?$it" } ?: "")
 //       val host = (if (':' in url.host) "[${url.host}]" else url.host) + ":${url.port}"
 //       val signed = request.newBuilder()
-//       appCheck.headers(host, request.method, pathAndQuery, body).forEach { (name, value) -> signed.header(name, value) }
+//       appCheck.headers(host, request.method, pathAndQuery, body, request.header("Authorization"))
+//           .forEach { (name, value) -> signed.header(name, value) }
 //       chain.proceed(signed.build())
 //   }.build()
 //   // On a 401 whose error code starts with "token_", or is "proof_invalid" (the device clock may have
@@ -52,6 +54,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.GeneralSecurityException
@@ -152,14 +155,23 @@ class AppCheckClient(
 
     /**
      * The headers to send with one API request: the token, plus a signature by the device key
-     * over the host, method, path, time, a nonce and the body when the server requires proofs.
+     * over the host, method, path, time, a nonce, the body and the `Authorization` header when the
+     * server requires proofs.
      *
      * @param host the host the request goes to, with the port unless it is 80 or 443, e.g.
      * `api.example.com` (a port of 80 or 443 is dropped from what is signed anyway).
      * @param pathAndQuery exactly what goes on the wire, percent-encoded, e.g. `/api/orders?page=2`.
+     * @param authorization the `Authorization` header the request is sent with, if any.
      */
-    fun headers(host: String, method: String, pathAndQuery: String, body: ByteArray? = null): Map<String, String> {
+    fun headers(
+        host: String,
+        method: String,
+        pathAndQuery: String,
+        body: ByteArray? = null,
+        authorization: String? = null,
+    ): Map<String, String> {
         val digest = base64(MessageDigest.getInstance("SHA-256").digest(body ?: ByteArray(0)))
+        val credentials = authorizationDigest(authorization)
         while (true) {
             currentToken()
             val headers = lock.read {
@@ -170,7 +182,7 @@ class AppCheckClient(
                     ?: return@read mapOf(TOKEN_HEADER to current)
                 val timestamp = serverNow()
                 val nonce = base64Url(ByteArray(16).also(random::nextBytes))
-                val message = proofMessage(host, method, pathAndQuery, timestamp, nonce, digest)
+                val message = proofMessage(host, method, pathAndQuery, timestamp, nonce, digest, credentials)
                 val signature = base64(sign(privateKey, message.toByteArray(Charsets.UTF_8)))
                 mapOf(TOKEN_HEADER to current, PROOF_HEADER to "$timestamp.$nonce.$digest.$signature")
             }
@@ -184,12 +196,7 @@ class AppCheckClient(
         val privateKey = devicePrivateKey()
         if (keyId != null && privateKey != null) {
             try {
-                val challenge = challenge()
-                val signature = base64(sign(privateKey, challenge.toByteArray()))
-                return post(
-                    "android/assert",
-                    JSONObject().put("keyId", keyId).put("challenge", challenge).put("signature", signature),
-                )
+                return assertKey(keyId, privateKey)
             } catch (error: AppCheckServerException) {
                 // The server forgot the key, or it is due for its periodic re-attestation.
                 if (error.code != "unknown_key" && error.code != "reattestation_required") throw error
@@ -200,14 +207,63 @@ class AppCheckClient(
         return attest()
     }
 
+    /** Exchanges a signature of a fresh challenge by the registered device key for a token. */
+    private fun assertKey(keyId: String, privateKey: PrivateKey): JSONObject {
+        val challenge = challenge()
+        val signature = base64(sign(privateKey, challenge.toByteArray()))
+        return post("android/assert", JSONObject().put("keyId", keyId).put("challenge", challenge).put("signature", signature))
+    }
+
     /** Registers a new device key, through whichever flow this client was built for. */
-    private fun attest(): JSONObject {
-        val exchange = when (attestation) {
-            is Attestation.PlayIntegrity -> attestWithPlayIntegrity(attestation.provider, attestation.attestKey)
-            Attestation.KeyAttestation -> attestWithKeyAttestation()
+    private fun attest(): JSONObject = when (attestation) {
+        is Attestation.PlayIntegrity -> attestWithPlayIntegrity(attestation.provider, attestation.attestKey)
+        Attestation.KeyAttestation -> attestWithKeyAttestation()
+    }
+
+    /**
+     * Sends an attestation of the new device key [publicKey] (its SubjectPublicKeyInfo) and keeps the
+     * `keyId` the server registers it under. A lost answer costs a resend, not another key and another
+     * Play Integrity request: transient failures (network errors, HTTP 429 and 5xx) are retried with
+     * the same body, and the keyId the server derives from the key (base64url SHA-256 of
+     * [publicKey]) is stored before sending, so the next refresh tries that key first.
+     */
+    private fun submitAttestation(route: String, body: JSONObject, publicKey: ByteArray): JSONObject {
+        val keyId = base64Url(MessageDigest.getInstance("SHA-256").digest(publicKey))
+        preferences.edit().putString(PREF_KEY_ID, keyId).apply()
+        val exchange = try {
+            withRetries { post(route, body) }
+        } catch (error: AppCheckServerException) {
+            if (error.code != "invalid_challenge") {
+                preferences.edit().remove(PREF_KEY_ID).apply()
+                throw error
+            }
+            // With `oneTimeChallenges`, a resend after a lost answer finds its challenge used: the server
+            // most likely registered the key the first time, so refresh with it. If it did not, or derives
+            // another keyId, it answers `unknown_key` and the next refresh attests a new key.
+            val privateKey = devicePrivateKey() ?: throw GeneralSecurityException("the new device key is not in the Keystore")
+            return assertKey(keyId, privateKey)
         }
         preferences.edit().putString(PREF_KEY_ID, exchange.getString("keyId")).apply()
         return exchange
+    }
+
+    /**
+     * Runs [operation] again after transient failures (network errors, HTTP 429 and 5xx), waiting 1 s,
+     * then 2 s. Any other answer, such as a rejected attestation, is final.
+     */
+    private fun <T> withRetries(attempts: Int = 3, operation: () -> T): T {
+        var attempt = 1
+        while (true) {
+            try {
+                return operation()
+            } catch (error: IOException) {
+                if (attempt >= attempts) throw error
+            } catch (error: AppCheckServerException) {
+                if (attempt >= attempts || (error.status != 429 && error.status < 500)) throw error
+            }
+            Thread.sleep(attempt * 1_000L)
+            attempt++
+        }
     }
 
     /**
@@ -227,7 +283,7 @@ class AppCheckClient(
             .put("publicKey", base64(publicKey))
             .put("signature", base64(sign(privateKey, challenge.toByteArray())))
         if (attestKey) body.put("certificateChain", certificateChain())
-        return post("android/play-integrity", body)
+        return submitAttestation("android/play-integrity", body, publicKey)
     }
 
     /**
@@ -239,15 +295,13 @@ class AppCheckClient(
      */
     private fun attestWithKeyAttestation(): JSONObject {
         val challenge = challenge()
-        generateDeviceKey(attestationChallenge = challenge.toByteArray())
+        val publicKey = generateDeviceKey(attestationChallenge = challenge.toByteArray()).encoded
         val privateKey = devicePrivateKey() ?: throw GeneralSecurityException("the new device key is not in the Keystore")
-        return post(
-            "android/key-attestation",
-            JSONObject()
-                .put("challenge", challenge)
-                .put("certificateChain", certificateChain())
-                .put("signature", base64(sign(privateKey, challenge.toByteArray()))),
-        )
+        val body = JSONObject()
+            .put("challenge", challenge)
+            .put("certificateChain", certificateChain())
+            .put("signature", base64(sign(privateKey, challenge.toByteArray())))
+        return submitAttestation("android/key-attestation", body, publicKey)
     }
 
     /** The device key's certificate chain, leaf first, each base64 DER. */
@@ -342,12 +396,34 @@ class AppCheckClient(
          * What a request proof signs, as the server's `createProofMessage` builds it. Test vector:
          * host `API.Example.com:443`, method `post`, path `/api/orders?page=2`, timestamp 1700000000,
          * nonce `AAECAwQFBgcICQoLDA0ODw`, body `{"item":42}` (digest
-         * `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`) give a message whose SHA-256 is
-         * `439ed9f6659bc2ac7cd0f8dcd551fcf0fee18d402e3e741b5eec59cdf40b5cf2`.
+         * `vHlB39UT0/KDXUZX5Su9O9WV3NTPa+Ezu9WqOwubvZg=`), Authorization `Bearer user-token-1` (digest
+         * `5Bfc8FqOuHyHa9m9aSa3A5PjwXvkbBwlirdlZ-OEg-k`) give a message whose SHA-256 is
+         * `db9b4ed9fd398834f357e5e09b557ef63ea0ac266016860593babc2a7de7abad`.
          */
-        fun proofMessage(host: String, method: String, pathAndQuery: String, timestamp: Long, nonce: String, bodyDigest: String): String =
-            listOf("app-check-proof:v1", canonicalHost(host), method.uppercase(), pathAndQuery, timestamp.toString(), nonce, bodyDigest)
-                .joinToString("\n")
+        fun proofMessage(
+            host: String,
+            method: String,
+            pathAndQuery: String,
+            timestamp: Long,
+            nonce: String,
+            bodyDigest: String,
+            authorizationDigest: String,
+        ): String =
+            listOf(
+                "app-check-proof:v1", canonicalHost(host), method.uppercase(), pathAndQuery, timestamp.toString(), nonce, bodyDigest,
+                authorizationDigest,
+            ).joinToString("\n")
+
+        /**
+         * The line a proof signs for the `Authorization` header, as the server's `proofAuthorizationDigest`
+         * computes it: base64url (unpadded) SHA-256 of the UTF-8 value without surrounding spaces and tabs;
+         * of zero bytes without the header, which gives `47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU`.
+         */
+        fun authorizationDigest(authorization: String?): String {
+            val value = (authorization ?: "").trim(' ', '\t')
+            val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }
 
         /** Lower case, no trailing dot, no port when it is 80 or 443: the form the server compares. */
         fun canonicalHost(host: String): String {

@@ -487,13 +487,23 @@ export const PROOF_HOST = 'api.example.com';
 /** Builds the `X-App-Check-Proof` header the way a client would. */
 export async function makeProof(
   sign: (message: string) => Promise<string>,
-  request: { method: string; path: string; body?: string; timestamp?: number; host?: string; nonce?: string },
+  request: {
+    method: string;
+    path: string;
+    body?: string;
+    timestamp?: number;
+    host?: string;
+    nonce?: string;
+    /** The Authorization header the request is sent with. */
+    authorization?: string | null;
+  },
 ): Promise<string> {
   const timestamp = request.timestamp ?? Math.floor(Date.now() / 1000);
   const nonce = request.nonce ?? base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
   const digest = base64UrlEncode(await sha256(utf8(request.body ?? '')));
+  const credentials = base64UrlEncode(await sha256(utf8(request.authorization ?? '')));
   const host = request.host ?? PROOF_HOST;
-  const message = `app-check-proof:v1\n${host}\n${request.method.toUpperCase()}\n${request.path}\n${timestamp}\n${nonce}\n${digest}`;
+  const message = `app-check-proof:v1\n${host}\n${request.method.toUpperCase()}\n${request.path}\n${timestamp}\n${nonce}\n${digest}\n${credentials}`;
   return `${timestamp}.${nonce}.${digest}.${await sign(message)}`;
 }
 

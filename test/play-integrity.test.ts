@@ -98,6 +98,14 @@ async function attest(
   return { key, challenge, input, result: service.attestAndroidPlayIntegrity(input) };
 }
 
+/** The same key with its point compressed (33 bytes), which Java never produces but a caller may send. */
+function compressed(key: FakeDeviceKey): FakeDeviceKey {
+  const point = key.spki.subarray(key.spki.length - 65);
+  const header = Uint8Array.from(Buffer.from('3039301306072a8648ce3d020106082a8648ce3d030107032200', 'hex'));
+  const spki = new Uint8Array([...header, 2 + (point[64] & 1), ...point.subarray(1, 33)]);
+  return { spki, publicKey: Buffer.from(spki).toString('base64'), sign: key.sign };
+}
+
 async function refresh(service: AppCheck, key: FakeDeviceKey, keyId: string) {
   const { challenge } = await service.createChallenge();
   return service.assertAndroid({ keyId, challenge, signature: await key.sign(challenge) });
@@ -116,6 +124,24 @@ describe('Play Integrity request hash', () => {
 });
 
 describe('Play Integrity, decoded locally', () => {
+  it('refuses a compressed device key, and sends a key registered with one back to attest', async () => {
+    const store = new MemoryStore(() => clock);
+    const service = build({}, { store });
+    const key = await createDeviceKey();
+    // Tokens carry the key as it is, and request proofs could never be checked against a compressed one.
+    await expect((await attest(service, { key: compressed(key) })).result).rejects.toMatchObject({
+      code: 'invalid_request',
+      status: 400,
+      message: expect.stringContaining('uncompressed'),
+    });
+
+    // A record stored with such a key, by a version that accepted them.
+    const { keyId } = await (await attest(service, { key })).result;
+    const record = JSON.parse((await store.get(`android:${keyId}`))!);
+    await store.put(`android:${keyId}`, JSON.stringify({ ...record, pk: base64UrlEncode(compressed(key).spki) }));
+    await expect(refresh(service, key, keyId!)).rejects.toMatchObject({ code: 'reattestation_required', status: 401 });
+  });
+
   it('registers the device key, binds the token to it and refreshes with signatures', async () => {
     events = [];
     const service = build();
@@ -125,7 +151,7 @@ describe('Play Integrity, decoded locally', () => {
 
     const token = await service.verifyToken(exchange.token);
     expect(token).toMatchObject({ platform: 'android', appId: PACKAGE, deviceId: `android:${exchange.keyId}`, debug: false });
-    const request = { host: 'api.example.com', method: 'POST', path: '/api/orders', body: '{"item":1}' };
+    const request = { host: 'api.example.com', method: 'POST', path: '/api/orders', body: '{"item":1}', authorization: null };
     await service.verifyProof(token, { proof: await makeProof(key.sign, request), ...request, body: utf8(request.body) });
     // Another key cannot sign for this token.
     const other = await createDeviceKey();
