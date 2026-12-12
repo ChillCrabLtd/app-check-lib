@@ -1,0 +1,350 @@
+---
+title: Backend
+description: "Cấu hình createAppCheck, triển khai store dùng chung, gắn các route trao đổi và kiểm tra request API trong Express, Hono, node:http hoặc Cloudflare Workers."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Backend có ba nhiệm vụ: khởi tạo dịch vụ một lần, phục vụ **các route trao đổi (exchange routes)** để ứng dụng lấy token, và **kiểm tra mọi request API** trước khi handler của bạn chạy.
+
+Mọi tùy chọn cùng giá trị mặc định đều được ghi chú trong [`src/config.ts`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/src/config.ts). Trang này bao quát những tùy chọn bạn cần và lý do đằng sau từng lựa chọn.
+
+## Khởi tạo dịch vụ
+
+```ts
+import { createAppCheck } from '@chillcrab/app-check';
+
+export const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store, // xem phần dưới
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: [process.env.ANDROID_CERT_SHA256!],
+    playIntegrity: {
+      responseKeys: {
+        decryptionKey: process.env.PLAY_INTEGRITY_DECRYPTION_KEY!,
+        verificationKey: process.env.PLAY_INTEGRITY_VERIFICATION_KEY!,
+      },
+      hardwareKey: {},
+    },
+    // hoặc thay cho playIntegrity: keyAttestation: {}
+  },
+  proofHosts: ['api.example.com'],
+  onEvent: (event) => {
+    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
+    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+  },
+});
+```
+
+Hãy khởi tạo nó **một lần** cho mỗi tiến trình (hoặc mỗi Worker isolate) và tái sử dụng: đối tượng này lưu đệm (cache) các khóa đã nạp và danh sách thu hồi Android.
+
+`createAppCheck` kiểm tra toàn bộ cấu hình ngay từ đầu và ném ra `AppCheckError` với mã `misconfigured` nếu có sai sót: secret quá ngắn, tùy chọn boolean bị truyền dưới dạng chuỗi `"false"`, tên verdict không hợp lệ, bật cả hai luồng Android cùng lúc, v.v. Lỗi cấu hình sẽ bị phát hiện ngay lúc khởi động, không phải đến khi người dùng đầu tiên truy cập.
+
+### Chuỗi secret
+
+`secret` dùng để ký challenge, và ký luôn cả token trừ khi bạn dùng [`tokenKeys`](#nhiều-dịch-vụ-token-es256). Chuỗi này phải dài ít nhất 32 ký tự, ngẫu nhiên và **khác nhau ở mỗi môi trường**:
+
+```bash
+openssl rand -base64 48
+```
+
+Để xoay vòng (rotate) secret, hãy truyền một mảng với secret mới đứng đầu và giữ secret cũ cho đến khi mọi token và challenge cũ đã hết hạn (một giờ theo mặc định):
+
+```ts
+secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
+```
+
+### Phần cấu hình iOS và Android
+
+Cấu hình các nền tảng mà bạn phát hành. Chi tiết và nơi lấy từng giá trị nằm ở các trang [iOS](/app-check-lib/vi/guide/ios/) và [Android](/app-check-lib/vi/guide/android/).
+
+| Tùy chọn | Nơi lấy giá trị |
+| --- | --- |
+| `ios.teamId` | Apple Developer → Membership: tiền tố App ID dài 10 ký tự |
+| `ios.bundleId` | Bundle ID của ứng dụng; truyền một danh sách nếu có nhiều ứng dụng |
+| `android.packageName` | Package name của ứng dụng; truyền một danh sách nếu có nhiều ứng dụng |
+| `android.certificateSha256Digests` | Play Console → App integrity → App signing: mã SHA-256 của **app signing key** (dạng hex có dấu hai chấm đều được) |
+| `android.playIntegrity.responseKeys` | Play Console → App integrity → Play Integrity API → Response encryption |
+| `android.playIntegrity.googleApi` | Một service account thuộc dự án Google Cloud đã liên kết trong Play Console |
+
+## Store
+
+Store lưu trữ bản ghi khóa thiết bị, các challenge đã sử dụng và — khi bật `oneTimeProofs` — các nonce request đã sử dụng. Việc xác minh token không bao giờ chạm vào store.
+
+- **`MemoryStore`** phù hợp khi chạy một tiến trình duy nhất: viết test, phát triển cục bộ, hoặc một máy chủ nhỏ đơn lẻ.
+- **Nhiều instance** (container, serverless, chạy sau load balancer) bắt buộc phải dùng chung một store. Hãy cài đặt interface `AppCheckStore` trên Redis, SQL hoặc một dịch vụ key-value.
+
+```ts
+interface AppCheckStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** Chỉ lưu nếu chưa tồn tại hoặc đã hết hạn, theo kiểu nguyên tử (atomic); trả về có lưu được hay không. */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
+}
+```
+
+:::caution[add phải mang tính nguyên tử (atomic)]
+Khi đã cấu hình `ios` hoặc `android`, store **bắt buộc** phải cài đặt `add` (trừ khi bạn tắt `oneTimeChallenges`). Đây là cơ chế đảm bảo một challenge chỉ được dùng đúng một lần ngay cả khi hai request mang cùng challenge đến cùng một thời điểm trên hai máy chủ khác nhau. Hãy triển khai bằng một thao tác nguyên tử duy nhất, như `SET key value NX EX ttl` của Redis hoặc `INSERT … ON CONFLICT` của SQL, tuyệt đối không làm theo kiểu `get` rồi mới `put`.
+:::
+
+### Redis
+
+```ts
+import { Redis } from 'ioredis';
+import type { AppCheckStore } from '@chillcrab/app-check';
+
+export class RedisStore implements AppCheckStore {
+  constructor(
+    private readonly redis: Redis,
+    private readonly prefix = 'app-check:',
+  ) {}
+
+  async get(key: string): Promise<string | null> {
+    return this.redis.get(this.prefix + key);
+  }
+
+  async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
+    if (options?.ttlSeconds !== undefined) await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds);
+    else await this.redis.set(this.prefix + key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.redis.del(this.prefix + key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    const result =
+      options?.ttlSeconds !== undefined
+        ? await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds, 'NX')
+        : await this.redis.set(this.prefix + key, value, 'NX');
+    return result === 'OK';
+  }
+}
+```
+
+### SQL
+
+Chỉ cần một bảng với `key`, `value` và thời điểm hết hạn là đủ. [Cloudflare D1 store](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/cloudflare/src/store.ts) là một bản cài đặt SQL hoàn chỉnh; phương thức `add` của nó là một câu lệnh upsert có điều kiện, chỉ ghi đè bản ghi cũ khi bản ghi đó đã hết hạn:
+
+```sql
+INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+  WHERE app_check_store.expires_at IS NOT NULL AND app_check_store.expires_at <= ?4
+```
+
+Hãy định kỳ xóa các dòng đã hết hạn (ví dụ D1 thực hiện việc này bằng cron trigger).
+
+## Gắn các route trao đổi
+
+Ứng dụng giao tiếp với bảy route, tất cả đều là `POST` với body JSON. Bạn không cần tự định tuyến chúng: thư viện lo việc đó.
+
+| Route | Mục đích |
+| --- | --- |
+| `challenge` | Lấy một challenge mới trước mỗi lần chứng thực hoặc làm mới |
+| `ios/attest`, `ios/assert` | App Attest: đăng ký khóa, sau đó làm mới token |
+| `android/play-integrity` hoặc `android/key-attestation` | Đăng ký khóa Android (một luồng duy nhất theo cấu hình) |
+| `android/assert` | Làm mới token Android |
+| `debug` | Dành cho bản build phát triển không thể chứng thực ([debug token](/app-check-lib/vi/guide/testing/#debug-token)) |
+
+Có hai cách để phục vụ các route này:
+
+<Tabs>
+  <TabItem label="Mọi framework: handle">
+    ```ts
+    // route: phần sau tiền tố của bạn, ví dụ "ios/attest"; body: đối tượng JSON đã parse
+    const result = await appCheck.handle(route, body);
+    // result: { status, headers, body } — gửi về dưới dạng JSON
+    ```
+  </TabItem>
+  <TabItem label="Request / Response: fetch">
+    ```ts
+    // Đầu vào là Request chuẩn, đầu ra là Response chuẩn (Hono, Workers, Bun, Deno, Next.js route handlers…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
+
+`fetch` đồng thời tự trả `405` cho các HTTP method khác, `404` cho route không tồn tại và từ chối body vượt quá 64 KiB. Nếu dùng `handle`, bạn cần tự giới hạn kích thước body (64 KiB là dư dả) và trả `405` cho các request không phải `POST`.
+
+Hãy đặt **giới hạn tần suất (rate limit) theo IP** trước các route này: chúng có thể bị gọi trước khi bất cứ thứ gì được chứng minh.
+
+## Kiểm tra các request API
+
+Mọi request được bảo vệ đều mang hai header do client thêm vào:
+
+- `X-App-Check`: token,
+- `X-App-Check-Proof`: chữ ký của khóa thiết bị trên request này (gồm host, method, path kèm query, thời gian, nonce, SHA-256 của body và header `Authorization`).
+
+Hãy kiểm tra chúng trong middleware, **trước khi** bất kỳ đoạn mã nào đọc hoặc parse body.
+
+<Tabs>
+  <TabItem label="check (kiểu Node)">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // không cần nếu đã đặt proofHosts
+      method: request.method,
+      path: pathAndQuery, // chính xác như request gửi lên, ví dụ /api/orders?page=2
+      authorization: header('authorization'), // cũng được ký: truyền null khi vắng mặt
+      body: () => readBody(request), // bytes, null, một hàm, hoặc 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // đọc trên một bản sao (clone) của body
+    ```
+  </TabItem>
+</Tabs>
+
+Khi kiểm tra thất bại, hàm sẽ **ném ra** một `AppCheckError` (trừ khi bạn đang ở [chế độ chỉ ghi log](/app-check-lib/vi/guide/production/#triển-khai-ở-chế-độ-chỉ-ghi-log)). Chuyển nó thành response bằng `appCheck.errorResult(error)`, trả về `{ status, headers, body }` với mã 401 cùng mã lỗi như `token_expired` hoặc `proof_invalid`. Client sẽ dựa vào mã lỗi đó để làm mới token và thử lại.
+
+Khi kiểm tra đạt, `result.caller` cho biết ai đang gọi API:
+
+```ts
+interface VerifiedAppToken {
+  platform: 'ios' | 'android';
+  appId: string; // "<teamId>.<bundleId>" trên iOS, package name trên Android
+  deviceId: string; // ổn định theo từng lần cài đặt: "ios:…" / "android:…" ("debug:…" với debug token)
+  development: boolean; // môi trường development của App Attest
+  debug: boolean; // được cấp cho một debug token
+  // …cùng với proofKey, issuedAt, expiresAt
+}
+```
+
+Hãy dùng `caller.deviceId` để giới hạn tần suất và phát hiện lạm dụng. Đây không phải danh tính người dùng: vẫn cần giữ hệ thống xác thực riêng của bạn, và lưu ý rằng cài đặt lại ứng dụng sẽ tạo ra một `deviceId` mới.
+
+### Xử lý body
+
+Proof ký trên mã SHA-256 của body, nên bước kiểm tra phải nhận được đúng từng byte gốc đã gửi tới.
+
+| Giá trị `body` | Khi nào dùng |
+| --- | --- |
+| `Uint8Array` / `Buffer` | Bạn đã có sẵn dữ liệu byte thô |
+| `null` | Request không có body |
+| `() => Promise<Uint8Array>` | Đọc lười (lazy): chỉ đọc sau khi chữ ký đã hợp lệ (tránh tốn công đọc body từ các nguồn chưa xác thực) |
+| `'unchecked'` | Upload dạng stream: chữ ký proof vẫn được kiểm tra, còn bạn tự băm stream và so sánh với digest trong header proof |
+
+`checkRequest` đọc từ một bản sao (clone), tối đa 8 MiB (`maxBodyBytes`), để handler phía sau vẫn có thể đọc body bình thường.
+
+### Header `Authorization` cũng được ký
+
+Proof bao phủ cả header `Authorization`, nhờ đó một request bị bắt trên mạng không thể bị gửi lại cùng thông tin đăng nhập của người dùng khác. Hãy đặt thông tin xác thực người dùng trong `Authorization` (hoặc trong path, query hay body — những phần này cũng đều được ký). Thông tin xác thực trong cookie hoặc các header khác **không** được ràng buộc với proof.
+
+### Phía sau proxy: `proofHosts`
+
+Proof ký trên host mà ứng dụng gửi request tới. Nếu proxy, load balancer hay CDN viết lại header `Host`, hoặc nếu request dành cho các tên miền khác có thể đi tới dịch vụ này, hãy liệt kê các tên miền công khai của bạn:
+
+```ts
+proofHosts: ['api.example.com'], // kèm cổng nếu không phải 80 hoặc 443
+```
+
+Khi đó proof bắt buộc phải được ký cho một trong các host này, bất kể header `Host` chứa gì. Hãy luôn thiết lập tùy chọn này trong production.
+
+## Cách tích hợp theo framework
+
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
+
+    const app = express();
+
+    // Các route trao đổi: JSON đã parse, chỉ chấp nhận body nhỏ.
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
+    });
+
+    // API: giữ nguyên byte thô mà proof đã ký. Các handler tự parse req.body.
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // chạy trước khi bất cứ thứ gì đọc body
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // Xem file hoàn chỉnh tại examples/backend/app.ts:
+    // dùng handle() cho /app-check/*, và check() với hàm đọc body lười cho /api/*.
+    ```
+  </TabItem>
+</Tabs>
+
+Các phiên bản đầy đủ có thể chạy ngay:
+
+- [examples/backend](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/backend): thuần `node:http`, không dùng framework.
+- [examples/cloudflare](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/cloudflare): Hono trên Cloudflare Workers, dùng D1 làm store, có rate limiting binding và cron dọn dữ liệu hết hạn.
+
+## Nhiều dịch vụ: token ES256
+
+Mặc định token dùng thuật toán HS256: mọi dịch vụ xác minh token đều giữ `secret`, nên cũng có thể tự phát hành token. Khi các dịch vụ khác chỉ cần **xác minh** token, hãy ký token bằng cặp khóa ES256 thay thế:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out token-key.pem
+openssl pkey -in token-key.pem -pubout -out token-key.pub.pem
+```
+
+```ts
+// Dịch vụ phục vụ các route trao đổi (giữ khóa bí mật):
+createAppCheck({ secret, store, ios, android, tokenKeys: { privateKey: process.env.APP_CHECK_TOKEN_KEY! } });
+
+// Dịch vụ chỉ xác minh token và proof (không cần secret, không cần store, không cần cấu hình nền tảng):
+createAppCheck({ tokenKeys: { publicKeys: [process.env.APP_CHECK_TOKEN_PUBLIC_KEY!] }, proofHosts: ['api.example.com'] });
+```
+
+Hãy đặt cùng một `proofHosts` trên tất cả các dịch vụ, để một proof ký cho host này không thể bị phát lại sang host khác.
+
+## Ghi log và giám sát
+
+`onEvent` được gọi sau mỗi lần trao đổi và mỗi lần chạy `check`/`checkRequest`:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `route` | Tên route trao đổi, hoặc `'request'` cho bước kiểm tra API |
+| `ok` | Đạt hay thất bại |
+| `code`, `reason` | Khi thất bại: mã lỗi và lý do cụ thể (chỉ dành cho log của bạn) |
+| `platform`, `appId`, `deviceId` | Định danh bên gọi, khi đã xác định được |
+| `enforced` | Với kiểm tra API: `false` khi đang ở chế độ chỉ ghi log |
+| `warning` | Điều cần cảnh báo dù thao tác vẫn thành công, chẳng hạn danh sách thu hồi Android bị cũ |
+
+Nếu không truyền `onEvent`, thư viện vẫn ghi các lỗi phía máy chủ và cảnh báo ra console. Các phản hồi lỗi chỉ mang thông điệp chung chung, không bao giờ lộ `reason`, trừ khi bạn bật `exposeErrorDetails` (chỉ dùng khi phát triển).

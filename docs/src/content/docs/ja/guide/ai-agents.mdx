@@ -1,0 +1,84 @@
+---
+title: AIエージェント向けスキル
+description: "リポジトリ同梱のエージェントスキルをインストールし、AIコーディングエージェントがAPIを推測せずに@chillcrab/app-checkを正確に統合できるようにします。"
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+このリポジトリには **エージェントスキル** が含まれています。AIコーディングエージェント（Claude Codeや、スキルや `AGENTS.md` を読み込むその他のエージェント）がAPIを推測することなく、あなたのコードベースへこのライブラリを正確に統合するための手順書です。
+
+## このスキルでできること
+
+エージェントに *「アプリアテステーションでAPIを保護して」* や *「iOSアプリにApp Attestを追加して」* のように依頼すると、スキルによってエージェントは次のように動きます。
+
+1. **書く前に現状を確認する**：使用中のフレームワーク、サーバーインスタンス数（ストア選定のため）、対象プラットフォーム、Androidアプリの配布方法（Play Integrityかキーアテステーションかを選ぶため）、プロキシが `Host` を書き換えるかどうかを確認します。
+2. **実際のAPIを使う**：インストール済みパッケージ内のオプション定義と実装例（`dist/index.d.mts`、`examples/`）を直接読み取り、存在しないAPIを捏造しません。
+3. **サーバー・クライアント双方を配線する**：設定、アトミックな `add` を持つ共有ストア、交換ルート、APIミドルウェア、Swift / Kotlinのリファレンスクライアントまで一貫して組み込みます。
+4. **典型的なミスを回避する**：プルーフ検証前のボディパース、環境変数の真偽値を文字列で渡すミス、本番へのデバッグトークン混入、Androidの2フロー同時設定、`attestKey = true` なしの `hardwareKey` などを防ぎます。
+5. **検証を弱めず理由からデバッグする**：`event.reason` を読み、エラーコードを適切な修正に結びつけ、デバッグトークンでスモークテストを行います。
+
+```text
+skills/chillcrab-app-check/
+├── SKILL.md                      ワークフローとルール
+└── references/
+    ├── backend.md                設定、ストア（Redis、SQL）、Express、Hono、Fastify、Workers
+    ├── clients.md                iOS・Androidクライアント、Play Console手順
+    └── troubleshooting.md        エラーコード、拒否理由、スモークテスト、本番チェックリスト
+```
+
+## インストール方法
+
+ライブラリのインストールを軽量に保つため、スキルはnpmパッケージではなくGitHubリポジトリに置かれています。プロジェクトへ一度だけダウンロードしてください。
+
+<Tabs>
+  <TabItem label="Claude Code（プロジェクト単位）">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p .claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+  <TabItem label="Claude Code（全プロジェクト共通）">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p ~/.claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+</Tabs>
+
+上記は最新リリース向けに書かれた `main` ブランチからスキルを取得します。古いバージョンのライブラリに合わせる場合は、`git clone` に `--branch v<version>`（例：`--branch v1.2.0`）を付けてください。
+
+チーム全員やCIエージェントでも使えるよう、`.claude/skills/chillcrab-app-check` はリポジトリにコミットしてください。ライブラリをアップグレードした際は再度ダウンロードします。
+
+スキルはインストール済みパッケージ（`node_modules/@chillcrab/app-check/dist/index.d.mts` および `examples/`）からAPI自体を読み取るため、プロジェクトにライブラリがインストールされている必要があります。
+
+### その他のエージェント
+
+スキルを自動読み込みしないエージェントでも、プロジェクトの指示ファイルは参照できます。`chillcrab-app-check` フォルダをリポジトリ内の任意の場所（例：`docs/agents/`）にコピーし、`AGENTS.md`（または同等の指示ファイル）に1行追加してください。
+
+```markdown
+- Before working on app attestation (@chillcrab/app-check, App Attest, Play Integrity, X-App-Check),
+  read docs/agents/chillcrab-app-check/SKILL.md and follow it.
+```
+
+## 使い方
+
+普段どおりの言葉で依頼するだけで、内容に応じてスキルが適用されます。
+
+- 「ExpressのAPIを保護して、自社のiOSとAndroidアプリからだけ呼べるようにして。」
+- 「iOSアプリにApp Attestを追加し、バックエンドで検証して。」
+- 「ロードバランサー配下で4インスタンス構成、Redisあり。app checkをセットアップして。」
+- 「Cloudflare配下でリクエストが `proof_invalid` になる理由は？」
+- 「AndroidアプリはHuawei AppGalleryでも配信している。どのアテステーションを使うべき？」
+
+エージェントが行った変更も通常のコード変更と同様にレビューしてください。特に本番設定については、誰が書いたコードであっても[本番チェックリスト](/app-check-lib/ja/guide/production/#本番チェックリスト)が適用されます。
+
+## スキルの中身を読む
+
+- [SKILL.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/SKILL.md)
+- [references/backend.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/backend.md)
+- [references/clients.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/clients.md)
+- [references/troubleshooting.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/troubleshooting.md)

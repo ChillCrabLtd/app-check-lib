@@ -1,0 +1,84 @@
+---
+title: "Skill cho AI agent"
+description: "Cài đặt agent skill của repository để các AI coding agent tích hợp @chillcrab/app-check chính xác mà không phải đoán API."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Repository đi kèm một **agent skill**: bộ hướng dẫn dạy cho AI coding agent (Claude Code và các agent khác đọc skill hoặc `AGENTS.md`) cách tích hợp chính xác thư viện này vào codebase của bạn mà không phải đoán mò API.
+
+## Skill này làm được gì
+
+Khi bạn yêu cầu agent những việc như *"bảo vệ API của chúng ta bằng chứng thực ứng dụng"* hoặc *"thêm App Attest vào ứng dụng iOS"*, skill sẽ dẫn dắt agent:
+
+1. **Kiểm tra trước khi viết mã:** framework bạn dùng, số lượng instance máy chủ đang chạy (để chọn store phù hợp), các nền tảng bạn phát hành, cách phân phối ứng dụng Android (để chọn Play Integrity hay key attestation), và xem có proxy nào viết lại header `Host` hay không.
+2. **Dùng đúng API thực tế:** agent đọc tài liệu tùy chọn và ví dụ từ gói đã cài (`dist/index.d.mts`, `examples/`) thay vì tự bịa ra.
+3. **Kết nối cả hai phía:** cấu hình dịch vụ, store dùng chung có phương thức `add` nguyên tử, các route trao đổi, middleware API, cùng các client Swift và Kotlin tham khảo.
+4. **Tránh các lỗi kinh điển:** parse body trước khi kiểm tra proof, truyền giá trị boolean từ biến môi trường dưới dạng chuỗi, để lọt debug token lên production, bật cả hai luồng Android cùng lúc, hay bật `hardwareKey` mà quên `attestKey = true`.
+5. **Gỡ lỗi dựa trên nguyên nhân thay vì nới lỏng kiểm tra:** agent đọc `event.reason`, ánh xạ mã lỗi sang cách sửa tương ứng và kiểm thử nhanh bằng debug token.
+
+```text
+skills/chillcrab-app-check/
+├── SKILL.md                      quy trình làm việc và các quy tắc
+└── references/
+    ├── backend.md                cấu hình, store (Redis, SQL), Express, Hono, Fastify, Workers
+    ├── clients.md                client iOS và Android, các bước trên Play Console
+    └── troubleshooting.md        mã lỗi, lý do từ chối, smoke test, danh sách kiểm tra production
+```
+
+## Cài đặt
+
+Skill nằm trong GitHub repository chứ không đóng gói trong npm package, để việc cài thư viện luôn nhẹ gọn. Hãy tải nó về dự án một lần:
+
+<Tabs>
+  <TabItem label="Claude Code (theo dự án)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p .claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+  <TabItem label="Claude Code (mọi dự án)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p ~/.claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+</Tabs>
+
+Lệnh trên lấy bản skill từ nhánh `main`, viết cho phiên bản mới nhất. Để khớp với phiên bản thư viện cũ hơn, hãy thêm `--branch v<version>` vào `git clone` (ví dụ `--branch v1.2.0`).
+
+Hãy commit thư mục `.claude/skills/chillcrab-app-check` để mọi thành viên trong nhóm và các CI agent đều có sẵn. Tải lại skill sau khi bạn nâng cấp thư viện.
+
+Bản thân skill sẽ đọc API trực tiếp từ gói đã cài (`node_modules/@chillcrab/app-check/dist/index.d.mts` và `examples/`), nên thư viện phải được cài đặt trong dự án trước.
+
+### Các agent khác
+
+Những agent không tự nạp thư mục skill vẫn đọc file hướng dẫn của dự án. Hãy sao chép thư mục `chillcrab-app-check` vào bất kỳ đâu trong repository (ví dụ `docs/agents/`) và thêm một dòng vào `AGENTS.md` (hoặc file tương đương của agent đó):
+
+```markdown
+- Before working on app attestation (@chillcrab/app-check, App Attest, Play Integrity, X-App-Check),
+  read docs/agents/chillcrab-app-check/SKILL.md and follow it.
+```
+
+## Cách sử dụng
+
+Cứ đặt yêu cầu theo cách diễn đạt tự nhiên của bạn; skill sẽ tự được kích hoạt dựa trên nội dung bạn hỏi:
+
+- "Bảo vệ Express API của chúng ta để chỉ ứng dụng iOS và Android chính chủ mới gọi được."
+- "Thêm App Attest vào ứng dụng iOS và xác minh ở backend."
+- "Chúng ta chạy 4 instance phía sau load balancer kèm Redis — hãy thiết lập app check."
+- "Các request bị lỗi `proof_invalid` khi đi qua Cloudflare, tại sao vậy?"
+- "Ứng dụng Android của chúng ta còn phát hành trên Huawei AppGallery. Nên dùng cơ chế chứng thực nào?"
+
+Hãy rà soát mọi thay đổi của agent giống như bất kỳ thay đổi mã nguồn nào khác, đặc biệt là cấu hình production: [danh sách kiểm tra cho production](/app-check-lib/vi/guide/production/#danh-sách-kiểm-tra-cho-production) áp dụng bất kể ai là người viết mã.
+
+## Đọc trực tiếp nội dung skill
+
+- [SKILL.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/SKILL.md)
+- [references/backend.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/backend.md)
+- [references/clients.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/clients.md)
+- [references/troubleshooting.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/troubleshooting.md)

@@ -1,0 +1,57 @@
+---
+title: '@chillcrab/app-check'
+description: Verifica que cada solicitud a tu API provenga de tu app genuina de iOS o Android ejecutándose en un dispositivo real. Apple App Attest, Google Play Integrity y atestación de claves de Android detrás de una pequeña biblioteca de Node.js.
+template: splash
+hero:
+  title: Solo entra tu app real
+  tagline: Verifica que cada solicitud a tu API provenga de tu app genuina de iOS o Android ejecutándose en un dispositivo real. Apple App Attest, Google Play Integrity y atestación de claves de Android detrás de una pequeña biblioteca de Node.js.
+  image:
+    file: ../../../assets/logo.svg
+    alt: app-check
+  actions:
+    - text: Cómo funciona
+      link: /app-check-lib/es/guide/how-it-works/
+      icon: right-arrow
+      variant: primary
+    - text: Primeros pasos
+      link: /app-check-lib/es/guide/getting-started/
+      variant: secondary
+    - text: Skill para agentes de IA
+      link: /app-check-lib/es/guide/ai-agents/
+      variant: minimal
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <LinkCard
+    title="🍎 iOS App Attest"
+    description="El Secure Enclave demuestra que las solicitudes provienen de tu app, firmada por tu equipo, en un dispositivo Apple genuino."
+    href="/app-check-lib/es/guide/ios/"
+  />
+  <LinkCard
+    title="🤖 Play Integrity o atestación de claves"
+    description="Google Play avala la app y el dispositivo, o lo hace el propio hardware seguro del dispositivo, sin Google Play."
+    href="/app-check-lib/es/guide/android/"
+  />
+  <LinkCard
+    title="⚡ Rápido en cada solicitud"
+    description="El dispositivo se atesta una sola vez. Después, cada solicitud cuesta una verificación de token y una verificación de firma, sin almacenamiento ni llamadas de red."
+    href="/app-check-lib/es/guide/backend/"
+  />
+  <LinkCard
+    title="🔏 Tokens imposibles de copiar"
+    description="Cada solicitud va firmada por una clave que nunca sale del hardware del dispositivo, por lo que un token extraído del dispositivo resulta inútil."
+    href="/app-check-lib/es/guide/how-it-works/#paso-3-cada-solicitud-a-la-api-va-firmada"
+  />
+  <LinkCard
+    title="🧩 Cualquier framework, cualquier runtime"
+    description="Node.js 26 o Cloudflare Workers. node:http, Express, Hono o cualquier otro. Sin dependencias en tiempo de ejecución."
+    href="/app-check-lib/es/guide/backend/#montar-las-rutas-de-intercambio"
+  />
+  <LinkCard
+    title="🧭 Despliegue seguro"
+    description="Empieza en modo de solo registro, observa qué versiones de la app pasan la verificación y luego actívalo de forma obligatoria. Cada decisión queda registrada."
+    href="/app-check-lib/es/guide/production/"
+  />
+</CardGrid>

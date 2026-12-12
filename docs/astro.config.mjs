@@ -39,6 +39,15 @@ export default defineConfig({
     starlight({
       title: '@chillcrab/app-check',
       description: 'Verify that API requests come from your genuine iOS and Android app on a real device.',
+      defaultLocale: 'root',
+      locales: {
+        root: { label: 'English', lang: 'en' },
+        vi: { label: 'Tiếng Việt', lang: 'vi' },
+        'zh-cn': { label: '简体中文', lang: 'zh-CN' },
+        ja: { label: '日本語', lang: 'ja' },
+        fr: { label: 'Français', lang: 'fr' },
+        es: { label: 'Español', lang: 'es' },
+      },
       logo: {
         src: './src/assets/logo.svg',
       },
@@ -59,31 +68,59 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Introduction',
+          translations: {
+            vi: 'Giới thiệu',
+            'zh-CN': '简介',
+            ja: 'はじめに',
+            fr: 'Introduction',
+            es: 'Introducción',
+          },
           items: [
-            { label: 'How it works', slug: 'guide/how-it-works' },
-            { label: 'Getting started', slug: 'guide/getting-started' },
+            { slug: 'guide/how-it-works' },
+            { slug: 'guide/getting-started' },
           ],
         },
         {
           label: 'Integration guide',
+          translations: {
+            vi: 'Hướng dẫn tích hợp',
+            'zh-CN': '集成指南',
+            ja: '導入ガイド',
+            fr: "Guide d'intégration",
+            es: 'Guía de integración',
+          },
           items: [
-            { label: 'Backend', slug: 'guide/backend' },
-            { label: 'iOS app', slug: 'guide/ios' },
-            { label: 'Android app', slug: 'guide/android' },
-            { label: 'Development and testing', slug: 'guide/testing' },
-            { label: 'Going to production', slug: 'guide/production' },
+            { slug: 'guide/backend' },
+            { slug: 'guide/ios' },
+            { slug: 'guide/android' },
+            { slug: 'guide/testing' },
+            { slug: 'guide/production' },
           ],
         },
         {
           label: 'Reference',
+          translations: {
+            vi: 'Tham chiếu',
+            'zh-CN': '参考',
+            ja: 'リファレンス',
+            fr: 'Référence',
+            es: 'Referencia',
+          },
           items: [
-            { label: 'HTTP protocol', slug: 'reference/http-api' },
-            { label: 'Error codes', slug: 'reference/errors' },
+            { slug: 'reference/http-api' },
+            { slug: 'reference/errors' },
           ],
         },
         {
           label: 'Tools',
-          items: [{ label: 'Skill for AI agents', slug: 'guide/ai-agents' }],
+          translations: {
+            vi: 'Công cụ',
+            'zh-CN': '工具',
+            ja: 'ツール',
+            fr: 'Outils',
+            es: 'Herramientas',
+          },
+          items: [{ slug: 'guide/ai-agents' }],
         },
       ],
     }),

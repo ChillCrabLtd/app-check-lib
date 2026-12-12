@@ -1,0 +1,350 @@
+---
+title: バックエンド
+description: "createAppCheckの設定、共有ストアの実装、交換ルートのマウント、Express・Hono・node:http・Cloudflare WorkersでのAPIリクエスト検証方法を解説します。"
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+バックエンドの役割は3つあります。サービスを1回作成すること、アプリがトークンを取得するための**交換ルート**を提供すること、そしてハンドラーを実行する前に**すべてのAPIリクエストを検証**することです。
+
+すべてのオプションとデフォルト値は [`src/config.ts`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/src/config.ts) に記載されています。このページでは、必須の設定と設計上の判断ポイントを解説します。
+
+## サービスを作成する
+
+```ts
+import { createAppCheck } from '@chillcrab/app-check';
+
+export const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store, // 後述
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: [process.env.ANDROID_CERT_SHA256!],
+    playIntegrity: {
+      responseKeys: {
+        decryptionKey: process.env.PLAY_INTEGRITY_DECRYPTION_KEY!,
+        verificationKey: process.env.PLAY_INTEGRITY_VERIFICATION_KEY!,
+      },
+      hardwareKey: {},
+    },
+    // または playIntegrity の代わりに: keyAttestation: {}
+  },
+  proofHosts: ['api.example.com'],
+  onEvent: (event) => {
+    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
+    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+  },
+});
+```
+
+プロセスごと（またはWorker isolateごと）に**1回だけ**作成して再利用してください。インポート済みの鍵やAndroidの失効リストを内部でキャッシュします。
+
+`createAppCheck` は起動時に設定全体を検証し、問題があればコード `misconfigured` の `AppCheckError` をスローします（短すぎるシークレット、文字列 `"false"` として渡された真偽値オプション、未知の判定名、Androidの2つのフローの同時指定など）。設定ミスは最初のユーザーアクセス時ではなく起動時に検出されます。
+
+### シークレット
+
+`secret` はチャレンジの署名に使用され、[`tokenKeys`](#複数サービスでの利用es256トークン) を使用しない場合はトークンの署名にも使用されます。32文字以上のランダムな文字列にし、**環境ごとに異なる値**を設定してください。
+
+```bash
+openssl rand -base64 48
+```
+
+ローテーションする場合は、新しいシークレットを先頭にした配列を渡し、古いシークレットで発行されたトークンやチャレンジが期限切れになるまで（デフォルトでは1時間）古い値も残します。
+
+```ts
+secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
+```
+
+### iOSとAndroidの設定セクション
+
+配信対象のプラットフォームを設定します。詳細と各値の取得方法は [iOS](/app-check-lib/ja/guide/ios/) および [Android](/app-check-lib/ja/guide/android/) のページを参照してください。
+
+| オプション | 取得元 |
+| --- | --- |
+| `ios.teamId` | Apple Developer → Membership：10文字のApp IDプレフィックス |
+| `ios.bundleId` | アプリのBundle ID（複数アプリの場合は配列） |
+| `android.packageName` | アプリのパッケージ名（複数アプリの場合は配列） |
+| `android.certificateSha256Digests` | Play Console → アプリの完全性 → アプリ署名：**アプリ署名鍵**のSHA-256（コロン区切りの16進数可） |
+| `android.playIntegrity.responseKeys` | Play Console → アプリの完全性 → Play Integrity API → レスポンスの暗号化 |
+| `android.playIntegrity.googleApi` | Play ConsoleにリンクされたGoogle Cloudプロジェクトのサービスアカウント |
+
+## ストア
+
+ストアはデバイスキーレコード、使用済みチャレンジ、および `oneTimeProofs` 有効時の使用済みリクエストnonceを保存します。トークンの検証時にストアへアクセスすることはありません。
+
+- **`MemoryStore`** は単一プロセス向けです（テスト、ローカル開発、小規模な単一サーバー）。
+- **複数インスタンス**（コンテナ、サーバーレス、ロードバランサー配下）では1つのストアを共有する必要があります。Redis、SQL、またはキーバリューストア上に `AppCheckStore` インターフェースを実装してください。
+
+```ts
+interface AppCheckStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** 未登録または期限切れの場合のみアトミックに保存し、保存できたかを返す。 */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
+}
+```
+
+:::caution[addはアトミックである必要があります]
+`ios` または `android` を設定している場合、（`oneTimeChallenges` をオフにしない限り）ストアは `add` を**必ず**実装する必要があります。同じチャレンジを含む2つのリクエストが2台のサーバーに同時に届いた場合でも、1回しか使われないことを保証するためです。Redisの `SET key value NX EX ttl` やSQLの `INSERT … ON CONFLICT` のように単一のアトミック操作で実装してください。`get` の後に `put` する実装は不可です。
+:::
+
+### Redis
+
+```ts
+import { Redis } from 'ioredis';
+import type { AppCheckStore } from '@chillcrab/app-check';
+
+export class RedisStore implements AppCheckStore {
+  constructor(
+    private readonly redis: Redis,
+    private readonly prefix = 'app-check:',
+  ) {}
+
+  async get(key: string): Promise<string | null> {
+    return this.redis.get(this.prefix + key);
+  }
+
+  async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
+    if (options?.ttlSeconds !== undefined) await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds);
+    else await this.redis.set(this.prefix + key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.redis.del(this.prefix + key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    const result =
+      options?.ttlSeconds !== undefined
+        ? await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds, 'NX')
+        : await this.redis.set(this.prefix + key, value, 'NX');
+    return result === 'OK';
+  }
+}
+```
+
+### SQL
+
+`key`、`value`、有効期限を持つ1つのテーブルで十分です。[Cloudflare D1ストア](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/cloudflare/src/store.ts)は完全なSQL実装の例であり、`add` は期限切れの行のみを上書きする単一の条件付きupsertになっています。
+
+```sql
+INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+  WHERE app_check_store.expires_at IS NOT NULL AND app_check_store.expires_at <= ?4
+```
+
+期限切れの行は定期的に削除してください（D1の例ではcronトリガーで行っています）。
+
+## 交換ルートをマウントする
+
+アプリは7つのルートと通信します。すべてJSONボディを持つ `POST` リクエストです。個別のルーティングを書く必要はなく、ライブラリが処理します。
+
+| ルート | 用途 |
+| --- | --- |
+| `challenge` | アテステーションやトークン更新のたびに新しいチャレンジを取得 |
+| `ios/attest`, `ios/assert` | App Attest：鍵の登録とトークン更新 |
+| `android/play-integrity` または `android/key-attestation` | Android鍵の登録（設定した一方のフローのみ） |
+| `android/assert` | Androidトークンの更新 |
+| `debug` | アテステーションできない開発ビルド向け（[デバッグトークン](/app-check-lib/ja/guide/testing/#デバッグトークン)） |
+
+提供方法は2つあります。
+
+<Tabs>
+  <TabItem label="任意のフレームワーク: handle">
+    ```ts
+    // route: プレフィックス以降の部分（例: "ios/attest"）、body: パース済みJSONオブジェクト
+    const result = await appCheck.handle(route, body);
+    // result: { status, headers, body } — JSONとして返却
+    ```
+  </TabItem>
+  <TabItem label="Request / Response: fetch">
+    ```ts
+    // 標準Requestを受け取り、標準Responseを返す（Hono、Workers、Bun、Deno、Next.jsルートハンドラーなど）
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
+
+`fetch` は `POST` 以外のメソッドに `405`、未知のルートに `404` を返し、64 KiBを超えるボディも拒否します。`handle` を使う場合は、ボディサイズの上限（64 KiBで十分です）と `POST` 以外に対する `405` 応答を自前で実装してください。
+
+これらのルートは何かが証明される前に到達可能であるため、前面に **IP単位のレート制限** を置いてください。
+
+## APIリクエストを検証する
+
+保護されたすべてのリクエストには、クライアントによって次の2つのヘッダーが付与されます。
+
+- `X-App-Check`：トークン
+- `X-App-Check-Proof`：このリクエスト（ホスト、メソッド、クエリ付きパス、時刻、nonce、ボディのSHA-256、`Authorization` ヘッダー）に対するデバイスキーの署名
+
+ボディを読み取ったりパースしたりする**前**のミドルウェアで検証してください。
+
+<Tabs>
+  <TabItem label="check（Node形式）">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // proofHosts指定時は不要
+      method: request.method,
+      path: pathAndQuery, // リクエストされたそのまま（例: /api/orders?page=2）
+      authorization: header('authorization'), // これも署名対象。存在しない場合は null
+      body: () => readBody(request), // バイト列、null、関数、または 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest（Request）">
+    ```ts
+    const result = await appCheck.checkRequest(request); // ボディのクローンを読み取る
+    ```
+  </TabItem>
+</Tabs>
+
+検証に失敗すると（[ログオンリーモード](/app-check-lib/ja/guide/production/#ログオンリーモードでロールアウトする)でない限り）`AppCheckError` を**スロー**します。`appCheck.errorResult(error)` でレスポンス形式 `{ status, headers, body }` に変換すると、`token_expired` や `proof_invalid` などのコードを含む401レスポンスが得られます。クライアントはそのコードを見てトークンを更新・リトライします。
+
+検証に通過すると、`result.caller` で呼び出し元を確認できます。
+
+```ts
+interface VerifiedAppToken {
+  platform: 'ios' | 'android';
+  appId: string; // iOSでは "<teamId>.<bundleId>"、Androidではパッケージ名
+  deviceId: string; // インストール単位で安定: "ios:…" / "android:…"（デバッグトークンは "debug:…"）
+  development: boolean; // App Attest development環境
+  debug: boolean; // デバッグトークンで発行されたか
+  // …他に proofKey, issuedAt, expiresAt
+}
+```
+
+`caller.deviceId` はレート制限や不正検知のシグナルとして活用してください。ユーザー識別子ではないため、既存のユーザー認証は維持し、アプリを再インストールすると `deviceId` が新しくなる点に留意してください。
+
+### ボディの扱い
+
+プルーフはボディのSHA-256に署名しているため、検証には受信したそのままのバイト列を渡す必要があります。
+
+| `body` の値 | 使う場面 |
+| --- | --- |
+| `Uint8Array` / `Buffer` | 生のバイト列をすでに取得している場合 |
+| `null` | リクエストにボディがない場合 |
+| `() => Promise<Uint8Array>` | 遅延読み込み：署名が通った後にのみボディを読み取る（未認証リクエストのボディ読み込みを防げる） |
+| `'unchecked'` | ストリーミングアップロード：プルーフの署名だけを検証し、ストリームのハッシュ計算とプルーフヘッダー内ダイジェストとの比較を自前で行う場合 |
+
+`checkRequest` はクローンを最大8 MiB（`maxBodyBytes`）まで読み取るため、後続のハンドラーでも通常どおりボディを読み取れます。
+
+### `Authorization` ヘッダーも署名対象
+
+プルーフは `Authorization` ヘッダーも対象に含むため、傍受されたリクエストを別ユーザーの認証情報に差し替えて再送することはできません。ユーザー認証情報は `Authorization` ヘッダー（または同じく署名対象のパス・クエリ・ボディ）に入れてください。Cookieやその他のヘッダーにある認証情報はプルーフに紐づけられ**ません**。
+
+### プロキシ配下での設定：`proofHosts`
+
+プルーフはアプリがリクエストを送った先のホスト名に署名します。プロキシ・ロードバランサー・CDNが `Host` ヘッダーを書き換える場合や、別のホスト名宛てのリクエストがこのサービスに到達し得る場合は、公開ホスト名を列挙してください。
+
+```ts
+proofHosts: ['api.example.com'], // 80または443以外のポートを使う場合はポート付きで指定
+```
+
+これを設定すると、`Host` ヘッダーの値にかかわらず、プルーフは指定したホスト名のいずれかに対して署名されている必要があります。本番環境では必ず設定してください。
+
+## フレームワーク別レシピ
+
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
+
+    const app = express();
+
+    // 交換ルート: パース済みJSON、小さなボディのみ許可
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
+    });
+
+    // API: プルーフが署名した生バイト列を受け取る。ハンドラー側で req.body をパースする
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono（Node, Bun, Workers）">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // ボディを読む前に実行
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // 完全なファイルは examples/backend/app.ts を参照してください:
+    // /app-check/* には handle()、/api/* には遅延ボディ読み込み付き check() を使用しています。
+    ```
+  </TabItem>
+</Tabs>
+
+そのまま実行できる完全な実装例：
+
+- [examples/backend](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/backend)：フレームワークなしの素の `node:http`。
+- [examples/cloudflare](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/cloudflare)：Cloudflare Workers上のHono。D1ストア、レート制限バインディング、cronによる期限切れ削除を含みます。
+
+## 複数サービスでの利用：ES256トークン
+
+デフォルトではトークンはHS256です。トークンを検証するすべてのサービスが `secret` を持つことになり、結果としてどのサービスでもトークンを発行できてしまいます。他のサービスにトークンの**検証のみ**を行わせたい場合は、代わりにES256鍵ペアで署名します。
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out token-key.pem
+openssl pkey -in token-key.pem -pubout -out token-key.pub.pem
+```
+
+```ts
+// 交換ルートを提供するサービス（秘密鍵を保持）:
+createAppCheck({ secret, store, ios, android, tokenKeys: { privateKey: process.env.APP_CHECK_TOKEN_KEY! } });
+
+// トークンとプルーフの検証のみを行うサービス（secret・store・プラットフォーム設定は不要）:
+createAppCheck({ tokenKeys: { publicKeys: [process.env.APP_CHECK_TOKEN_PUBLIC_KEY!] }, proofHosts: ['api.example.com'] });
+```
+
+あるホスト向けに署名されたプルーフを別ホストへ流用できないよう、すべてのサービスで同じ `proofHosts` を設定してください。
+
+## ログ出力と監視
+
+`onEvent` は、すべての交換リクエストと `check` / `checkRequest` の後に呼び出されます。
+
+| フィールド | 意味 |
+| --- | --- |
+| `route` | 交換ルート名、またはAPI検証の場合は `'request'` |
+| `ok` | 成功したか失敗したか |
+| `code`, `reason` | 失敗時：エラーコードと具体的な理由（ログ専用） |
+| `platform`, `appId`, `deviceId` | 判明している場合の呼び出し元情報 |
+| `enforced` | API検証時：ログオンリーモードでは `false` |
+| `warning` | 処理自体は成功したがアラートすべき事象（Android失効リストの鮮度低下など） |
+
+`onEvent` を設定しない場合でも、サーバーエラーや警告はコンソールへ出力されます。エラーレスポンスには常に汎用メッセージのみが含まれ、`exposeErrorDetails` を有効にしない限り（開発環境専用）具体的な理由は返されません。

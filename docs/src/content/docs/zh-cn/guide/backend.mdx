@@ -1,0 +1,350 @@
+---
+title: 后端接入
+description: "配置 createAppCheck、实现共享存储、挂载交换路由，并在 Express、Hono、node:http 或 Cloudflare Workers 中校验 API 请求。"
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+后端只需完成三件事：初始化一次服务实例、挂载供应用获取令牌的**交换路由**，以及在业务处理函数执行前**校验每一次 API 请求**。
+
+所有配置项及其默认值都记录在 [`src/config.ts`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/src/config.ts) 中。本页重点介绍必需的配置及其背后的设计考量。
+
+## 创建服务实例
+
+```ts
+import { createAppCheck } from '@chillcrab/app-check';
+
+export const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store, // 见下文
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: [process.env.ANDROID_CERT_SHA256!],
+    playIntegrity: {
+      responseKeys: {
+        decryptionKey: process.env.PLAY_INTEGRITY_DECRYPTION_KEY!,
+        verificationKey: process.env.PLAY_INTEGRITY_VERIFICATION_KEY!,
+      },
+      hardwareKey: {},
+    },
+    // 或者用 keyAttestation: {} 替代 playIntegrity
+  },
+  proofHosts: ['api.example.com'],
+  onEvent: (event) => {
+    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
+    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+  },
+});
+```
+
+每个进程（或每个 Worker isolate）只需创建**一次**并全局复用：实例内部会缓存已导入的密钥以及 Android 吊销列表。
+
+`createAppCheck` 会在初始化时一次性校验全部配置，若存在任何错误（如密钥过短、把布尔选项误传为字符串 `"false"`、未知的判定结果名称、同时配置两种 Android 流程等），会直接抛出错误码为 `misconfigured` 的 `AppCheckError`。配置错误会在启动阶段立即暴露，而不会等到首个用户请求时才失败。
+
+### 密钥（`secret`）
+
+`secret` 用于签名质询；除非配置了 [`tokenKeys`](#多服务架构es256-令牌)，否则也同时用于签名令牌。它必须长度至少为 32 个字符、足够随机，并且**每个环境都必须不同**：
+
+```bash
+openssl rand -base64 48
+```
+
+如需轮换密钥，可传入数组并将新密钥放在第一位，保留旧密钥直至其签发的令牌与质询全部过期（默认配置下为一小时）：
+
+```ts
+secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
+```
+
+### iOS 与 Android 配置段
+
+按你实际发布的平台进行配置。各项参数的详细说明与获取方式请见 [iOS](/app-check-lib/zh-cn/guide/ios/) 与 [Android](/app-check-lib/zh-cn/guide/android/) 页面。
+
+| 配置项 | 来源 |
+| --- | --- |
+| `ios.teamId` | Apple Developer → Membership：10 位字符的 App ID 前缀 |
+| `ios.bundleId` | 你的应用 bundle ID；若有多个应用可传数组 |
+| `android.packageName` | 你的应用包名；若有多个应用可传数组 |
+| `android.certificateSha256Digests` | Play Console → 应用完整性 → 应用签名：**应用签名密钥**的 SHA-256（支持带冒号的十六进制格式） |
+| `android.playIntegrity.responseKeys` | Play Console → 应用完整性 → Play Integrity API → 响应加密 |
+| `android.playIntegrity.googleApi` | Play Console 所关联 Google Cloud 项目中的服务账号 |
+
+## 存储（`store`）
+
+存储用于保存设备密钥记录、已使用的质询，以及启用 `oneTimeProofs` 时的已使用请求 nonce。校验令牌本身从不访问存储。
+
+- **`MemoryStore`** 适用于单进程场景：单元测试、本地开发或单台小型服务器。
+- **多实例部署**（容器、Serverless、负载均衡后端）必须共用同一份存储。请基于 Redis、SQL 或键值存储服务实现 `AppCheckStore` 接口。
+
+```ts
+interface AppCheckStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** 仅当键不存在或已过期时以原子方式写入；返回是否写入成功。 */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
+}
+```
+
+:::caution[add 必须具备原子性]
+只要配置了 `ios` 或 `android`，存储就**必须**实现 `add`（除非主动关闭 `oneTimeChallenges`）。即使携带同一质询的两个请求在同一瞬间到达不同服务器，也正是 `add` 保证了每个质询只会被使用一次。请务必使用单条原子操作来实现（如 Redis 的 `SET key value NX EX ttl` 或 SQL 的 `INSERT … ON CONFLICT`），切勿拆分为先 `get` 再 `put`。
+:::
+
+### Redis
+
+```ts
+import { Redis } from 'ioredis';
+import type { AppCheckStore } from '@chillcrab/app-check';
+
+export class RedisStore implements AppCheckStore {
+  constructor(
+    private readonly redis: Redis,
+    private readonly prefix = 'app-check:',
+  ) {}
+
+  async get(key: string): Promise<string | null> {
+    return this.redis.get(this.prefix + key);
+  }
+
+  async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
+    if (options?.ttlSeconds !== undefined) await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds);
+    else await this.redis.set(this.prefix + key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.redis.del(this.prefix + key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    const result =
+      options?.ttlSeconds !== undefined
+        ? await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds, 'NX')
+        : await this.redis.set(this.prefix + key, value, 'NX');
+    return result === 'OK';
+  }
+}
+```
+
+### SQL
+
+只需一张包含 `key`、`value` 和过期时间字段的表即可。[Cloudflare D1 存储示例](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/cloudflare/src/store.ts) 是一份完整的 SQL 实现，其中 `add` 使用单条带条件 upsert，仅在旧记录已过期时覆盖：
+
+```sql
+INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+  WHERE app_check_store.expires_at IS NOT NULL AND app_check_store.expires_at <= ?4
+```
+
+定期清理已过期的行（D1 示例通过 cron 定时触发清理）。
+
+## 挂载交换路由
+
+应用会调用七个路由，均为携带 JSON 请求体的 `POST` 请求。你无需手动分发这些路由，交由本库统一处理即可。
+
+| 路由 | 用途 |
+| --- | --- |
+| `challenge` | 每次认证或刷新前获取一个新的质询 |
+| `ios/attest`、`ios/assert` | App Attest：注册设备密钥，以及后续刷新令牌 |
+| `android/play-integrity` 或 `android/key-attestation` | 注册 Android 密钥（按配置启用其中一种流程） |
+| `android/assert` | 刷新 Android 令牌 |
+| `debug` | 供无法认证的开发构建使用（[调试令牌](/app-check-lib/zh-cn/guide/testing/#调试令牌)） |
+
+提供两种挂载方式：
+
+<Tabs>
+  <TabItem label="任意框架：handle">
+    ```ts
+    // route：前缀之后的路径部分，例如 "ios/attest"；body：已解析的 JSON 对象
+    const result = await appCheck.handle(route, body);
+    // result: { status, headers, body } —— 按 JSON 发送响应即可
+    ```
+  </TabItem>
+  <TabItem label="Request / Response：fetch">
+    ```ts
+    // 标准 Request 输入，标准 Response 输出（适用于 Hono、Workers、Bun、Deno、Next.js 路由处理函数等）
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
+
+`fetch` 还会自动对非 `POST` 方法返回 `405`，对未知路由返回 `404`，并拒绝超过 64 KiB 的请求体。如果使用 `handle`，请自行限制请求体大小（64 KiB 绰绰有余），并对非 `POST` 请求返回 `405`。
+
+请务必在这些路由前配置**按 IP 维度的限流**：在客户端完成证明之前，这些接口都是公开可访问的。
+
+## 校验 API 请求
+
+每个受保护的请求都会携带客户端添加的两个请求头：
+
+- `X-App-Check`：令牌；
+- `X-App-Check-Proof`：设备密钥针对当前请求生成的签名（覆盖 host、method、含查询参数的 path、时间戳、nonce、请求体 SHA-256 以及 `Authorization` 请求头）。
+
+请在中间件中校验它们，并且要放在**任何读取或解析请求体的逻辑之前**。
+
+<Tabs>
+  <TabItem label="check（Node 风格）">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // 若配置了 proofHosts 则无需传入
+      method: request.method,
+      path: pathAndQuery, // 必须与客户端请求完全一致，例如 /api/orders?page=2
+      authorization: header('authorization'), // 同样参与签名：缺失时传 null
+      body: () => readBody(request), // 原始字节、null、延迟读取函数，或 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest（标准 Request）">
+    ```ts
+    const result = await appCheck.checkRequest(request); // 读取克隆后的请求体
+    ```
+  </TabItem>
+</Tabs>
+
+校验失败时会**抛出** `AppCheckError`（除非处于[仅记录模式](/app-check-lib/zh-cn/guide/production/#以仅记录模式灰度上线)）。调用 `appCheck.errorResult(error)` 可将其转换为标准响应 `{ status, headers, body }`，通常会返回 401 以及如 `token_expired` 或 `proof_invalid` 之类的错误码。客户端会根据错误码执行刷新并重试。
+
+校验通过后，`result.caller` 会告诉你当前调用方的信息：
+
+```ts
+interface VerifiedAppToken {
+  platform: 'ios' | 'android';
+  appId: string; // iOS 为 "<teamId>.<bundleId>"，Android 为包名
+  deviceId: string; // 单次安装内稳定不变："ios:…" / "android:…"（调试令牌为 "debug:…"）
+  development: boolean; // 是否来自 App Attest 开发环境
+  debug: boolean; // 是否由调试令牌签发
+  // ……以及 proofKey、issuedAt、expiresAt
+}
+```
+
+可将 `caller.deviceId` 用于限流和滥用风控。它并不是用户身份：请继续保留你自己的用户鉴权体系，同时注意卸载重装应用会生成新的 `deviceId`。
+
+### 请求体（`body`）
+
+请求证明签名覆盖了请求体的 SHA-256 摘要，因此校验过程必须看到网络上到达的原始字节。
+
+| `body` 取值 | 适用场景 |
+| --- | --- |
+| `Uint8Array` / `Buffer` | 你手头已经拿到了原始字节 |
+| `null` | 该请求没有请求体 |
+| `() => Promise<Uint8Array>` | 延迟读取：仅在证明签名校验通过后才读取请求体（避免为未认证调用方消耗读取开销） |
+| `'unchecked'` | 流式上传：只校验证明签名，由你自行在读取流时计算哈希并与证明头中的摘要比对 |
+
+`checkRequest` 会读取请求体的克隆副本，大小上限为 8 MiB（`maxBodyBytes`），因此你的业务处理函数之后仍可正常读取请求体。
+
+### `Authorization` 同样参与签名
+
+请求证明覆盖了 `Authorization` 请求头，因此攻击者截获请求后无法替换成其他用户的凭据再次发送。请将用户凭据放在 `Authorization` 请求头中（或放在同样参与签名的路径、查询参数或请求体中）。放在 Cookie 或其他请求头中的凭据**不会**绑定到证明中。
+
+### 反向代理场景：`proofHosts`
+
+请求证明签名的是应用发送请求时使用的主机名。如果反向代理、负载均衡器或 CDN 改写了 `Host` 请求头，或者发往其他域名的请求也可能到达该服务，请显式列出你的公开主机名：
+
+```ts
+proofHosts: ['api.example.com'], // 若端口不是 80 或 443，需附带端口号
+```
+
+配置后，无论 `Host` 请求头里是什么，证明都必须针对列表中的某个主机名签名。生产环境务必设置该选项。
+
+## 常见框架示例
+
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
+
+    const app = express();
+
+    // 交换路由：解析 JSON，仅允许小体积请求体。
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
+    });
+
+    // API 路由：保留证明所签名的原始字节，由各处理函数自行解析 req.body。
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // 在任何逻辑读取请求体之前调用
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // 完整代码见 examples/backend/app.ts：
+    // /app-check/* 使用 handle()，/api/* 使用带延迟请求体读取器的 check()。
+    ```
+  </TabItem>
+</Tabs>
+
+完整可运行示例：
+
+- [examples/backend](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/backend)：纯 `node:http`，无框架依赖。
+- [examples/cloudflare](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/cloudflare)：运行在 Cloudflare Workers 上的 Hono，使用 D1 作为存储，并包含限流绑定与 cron 定期清理。
+
+## 多服务架构：ES256 令牌
+
+默认情况下令牌采用 HS256 签名：每个负责校验令牌的服务都持有 `secret`，因此理论上也具备签发令牌的能力。如果其他下游服务只需要**校验**令牌，可以改用 ES256 非对称密钥对来签名：
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out token-key.pem
+openssl pkey -in token-key.pem -pubout -out token-key.pub.pem
+```
+
+```ts
+// 提供交换路由的服务（持有私钥）：
+createAppCheck({ secret, store, ios, android, tokenKeys: { privateKey: process.env.APP_CHECK_TOKEN_KEY! } });
+
+// 仅负责校验令牌与请求证明的服务（无需 secret、无需 store、无需平台配置）：
+createAppCheck({ tokenKeys: { publicKeys: [process.env.APP_CHECK_TOKEN_PUBLIC_KEY!] }, proofHosts: ['api.example.com'] });
+```
+
+请在所有服务上配置一致的 `proofHosts`，避免针对某个主机名签名的证明被重放到另一台服务上。
+
+## 日志与监控
+
+每次交换路由调用和每次 `check` / `checkRequest` 完成后都会触发 `onEvent`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `route` | 交换路由名称；API 校验固定为 `'request'` |
+| `ok` | 是否通过 |
+| `code`、`reason` | 失败时的错误码及具体原因（仅供内部日志排查） |
+| `platform`、`appId`、`deviceId` | 已知时的调用方信息 |
+| `enforced` | 针对 API 校验：仅记录模式下为 `false` |
+| `warning` | 虽然本次通过但值得告警的异常情况，例如 Android 吊销列表过期 |
+
+即使不配置 `onEvent`，本库仍会将服务端错误与警告输出到控制台。错误响应默认只返回通用提示消息，绝不暴露具体原因，除非开启 `exposeErrorDetails`（仅限开发环境使用）。

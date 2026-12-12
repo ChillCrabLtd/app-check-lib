@@ -1,0 +1,84 @@
+---
+title: Skill para agentes de IA
+description: Instala la skill para agentes del repositorio para que los agentes de programación con IA integren @chillcrab/app-check con precisión y sin inventar la API.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+El repositorio incluye una **skill para agentes**: instrucciones que enseñan a un agente de programación con IA (Claude Code y otros agentes que leen skills o `AGENTS.md`) a integrar esta biblioteca correctamente en tu código, sin adivinar la API.
+
+## Qué hace la skill
+
+Cuando le pides a tu agente algo como *«protege nuestra API con atestación de apps»* o *«añade App Attest a la app de iOS»*, la skill hace que:
+
+1. **Inspeccione antes de escribir:** tu framework, cuántas instancias de servidor ejecutas (para elegir un almacén), qué plataformas publicas, cómo se distribuye tu app de Android (para elegir entre Play Integrity o atestación de claves) y si un proxy reescribe `Host`.
+2. **Use la API real:** consulta la documentación de opciones y los ejemplos del paquete instalado (`dist/index.d.mts`, `examples/`) en lugar de inventarlos.
+3. **Conecte ambos lados:** la configuración, un almacén compartido con un `add` atómico, las rutas de intercambio, el middleware de la API y los clientes de referencia en Swift y Kotlin.
+4. **Evite los errores clásicos:** analizar el cuerpo antes de verificar la prueba, pasar booleanos desde variables de entorno como cadenas de texto, dejar tokens de depuración en producción, activar dos flujos de Android a la vez o usar `hardwareKey` sin `attestKey = true`.
+5. **Depure usando motivos reales, sin debilitar verificaciones:** lee `event.reason`, traduce los códigos de error a correcciones concretas y hace una prueba rápida con un token de depuración.
+
+```text
+skills/chillcrab-app-check/
+├── SKILL.md                      flujo de trabajo y reglas
+└── references/
+    ├── backend.md                configuración, almacenes (Redis, SQL), Express, Hono, Fastify, Workers
+    ├── clients.md                clientes de iOS y Android, pasos en Play Console
+    └── troubleshooting.md        códigos de error, motivos de rechazo, prueba rápida, lista para producción
+```
+
+## Instalación
+
+La skill vive en el repositorio de GitHub, no en el paquete de npm, para mantener ligera la instalación de la biblioteca. Descárgala una vez en tu proyecto:
+
+<Tabs>
+  <TabItem label="Claude Code (proyecto)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p .claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+  <TabItem label="Claude Code (todos los proyectos)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p ~/.claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+</Tabs>
+
+Esto obtiene la skill desde `main`, escrita para la última versión publicada. Para coincidir con una versión anterior de la biblioteca, añade `--branch v<version>` a `git clone` (por ejemplo `--branch v1.2.0`).
+
+Haz commit de `.claude/skills/chillcrab-app-check` para que todo el equipo, y tus agentes en CI, dispongan de ella. Vuelve a descargarla después de actualizar la biblioteca.
+
+La skill lee la propia API desde el paquete instalado (`node_modules/@chillcrab/app-check/dist/index.d.mts` y `examples/`), por lo que la biblioteca debe estar instalada en el proyecto.
+
+### Otros agentes
+
+Los agentes que no cargan skills igualmente leen las instrucciones del proyecto. Copia la carpeta `chillcrab-app-check` en cualquier lugar de tu repositorio (por ejemplo `docs/agents/`) y añade una línea a tu `AGENTS.md` (o el archivo equivalente de tu agente):
+
+```markdown
+- Before working on app attestation (@chillcrab/app-check, App Attest, Play Integrity, X-App-Check),
+  read docs/agents/chillcrab-app-check/SKILL.md and follow it.
+```
+
+## Uso
+
+Pídelo con tus propias palabras; el agente activa la skill a partir de tu petición:
+
+- «Protege nuestra API en Express para que solo puedan llamarla nuestras apps de iOS y Android.»
+- «Añade App Attest a la app de iOS y verifícalo en el backend.»
+- «Ejecutamos 4 instancias detrás de un balanceador de carga con Redis: configura app check.»
+- «Las solicitudes fallan con `proof_invalid` detrás de Cloudflare, ¿por qué?»
+- «Nuestra app de Android también está en Huawei AppGallery. ¿Qué atestación deberíamos usar?»
+
+Revisa los cambios del agente como cualquier otro cambio, en especial la configuración de producción: la [lista de comprobación para producción](/app-check-lib/es/guide/production/#lista-de-comprobación-para-producción) aplica sin importar quién escribió el código.
+
+## Leer la skill
+
+- [SKILL.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/SKILL.md)
+- [references/backend.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/backend.md)
+- [references/clients.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/clients.md)
+- [references/troubleshooting.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/troubleshooting.md)

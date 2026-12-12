@@ -1,0 +1,57 @@
+---
+title: '@chillcrab/app-check'
+description: "すべてのAPIリクエストが、実機上で動作する正規のiOSまたはAndroidアプリからのものであることを検証します。Apple App Attest、Google Play Integrity、Androidキーアテステーションを1つの軽量なNode.jsライブラリにまとめました。"
+template: splash
+hero:
+  title: 正規のアプリだけを許可する
+  tagline: "すべてのAPIリクエストが、実機上で動作する正規のiOSまたはAndroidアプリからのものであることを検証します。Apple App Attest、Google Play Integrity、Androidキーアテステーションを1つの軽量なNode.jsライブラリにまとめました。"
+  image:
+    file: ../../../assets/logo.svg
+    alt: app-check
+  actions:
+    - text: 仕組み
+      link: /app-check-lib/ja/guide/how-it-works/
+      icon: right-arrow
+      variant: primary
+    - text: はじめに
+      link: /app-check-lib/ja/guide/getting-started/
+      variant: secondary
+    - text: AIエージェント向けスキル
+      link: /app-check-lib/ja/guide/ai-agents/
+      variant: minimal
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <LinkCard
+    title="🍎 iOS App Attest"
+    description="Secure Enclaveにより、リクエストが正規のAppleデバイス上であなたのチームによって署名されたアプリから送信されていることを証明します。"
+    href="/app-check-lib/ja/guide/ios/"
+  />
+  <LinkCard
+    title="🤖 Play Integrityまたはキーアテステーション"
+    description="Google Playがアプリとデバイスを保証するか、Google Playなしでデバイス自身のセキュアハードウェアが保証します。"
+    href="/app-check-lib/ja/guide/android/"
+  />
+  <LinkCard
+    title="⚡ リクエストごとの検証が低コスト"
+    description="デバイスのアテステーションは1回だけです。その後は各リクエストにつきトークン検証1回と署名検証1回のみで、ストレージ参照もネットワーク通信も不要です。"
+    href="/app-check-lib/ja/guide/backend/"
+  />
+  <LinkCard
+    title="🔏 コピーできないトークン"
+    description="各リクエストはデバイスのハードウェア外に出ない鍵で署名されるため、デバイスから抜き出されたトークンは悪用できません。"
+    href="/app-check-lib/ja/guide/how-it-works/#ステップ3すべてのapiリクエストに署名する"
+  />
+  <LinkCard
+    title="🧩 あらゆるフレームワーク・ランタイムに対応"
+    description="Node.js 26またはCloudflare Workersで動作。node:http、Express、Honoなど何でも使えます。ランタイム依存パッケージはありません。"
+    href="/app-check-lib/ja/guide/backend/#交換ルートをマウントする"
+  />
+  <LinkCard
+    title="🧭 安全なロールアウト"
+    description="まずログオンリーモードで開始し、どのアプリバージョンが通過するかを確認してから強制適用できます。すべての判定結果がログに通知されます。"
+    href="/app-check-lib/ja/guide/production/"
+  />
+</CardGrid>

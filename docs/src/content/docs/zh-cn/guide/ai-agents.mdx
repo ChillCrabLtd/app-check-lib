@@ -1,0 +1,84 @@
+---
+title: AI 编程助手 Skill
+description: "安装仓库提供的 Agent Skill，让 AI 编程助手准确集成 @chillcrab/app-check，而无需猜测 API。"
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+本仓库内置了一套 **Agent Skill**：这是一组专门编写的指引，用于教会 AI 编程助手（如 Claude Code 以及其他支持读取 Skill 或 `AGENTS.md` 的助手）如何在你的代码库中正确集成此库，而无需凭空猜测 API。
+
+## 该 Skill 的作用
+
+当你向助手提出诸如*“用应用认证保护我们的 API”*或*“给 iOS 应用加上 App Attest”*之类的需求时，该 Skill 会引导它做到以下几点：
+
+1. **先勘察再动笔：** 先了解你使用的框架、服务实例数量（以选择合适存储）、发布平台、Android 应用分发渠道（以决定采用 Play Integrity 还是密钥认证），以及是否存在改写 `Host` 的反向代理。
+2. **使用真实 API：** 直接查阅已安装包中的选项文档与示例（`dist/index.d.mts`、`examples/`），而不是凭记忆臆造接口。
+3. **打通前后端：** 完整衔接服务端配置、带原子 `add` 的共享存储、交换路由、API 校验中间件，以及 Swift 与 Kotlin 参考客户端。
+4. **避开常见陷阱：** 避免在证明校验前提前解析请求体、把环境变量中的布尔值误当成字符串传入、在生产环境残留调试令牌、同时启用两种 Android 流程、开启 `hardwareKey` 却忘记客户端设置 `attestKey = true` 等错误。
+5. **基于原因排障而非削弱校验：** 通过读取 `event.reason`、对照错误码定位修复方案，并使用调试令牌执行冒烟测试。
+
+```text
+skills/chillcrab-app-check/
+├── SKILL.md                      workflow and rules
+└── references/
+    ├── backend.md                configuration, stores (Redis, SQL), Express, Hono, Fastify, Workers
+    ├── clients.md                iOS and Android clients, Play Console steps
+    └── troubleshooting.md        error codes, rejection reasons, smoke test, production checklist
+```
+
+## 安装方法
+
+为了保持 npm 包体积精简，该 Skill 存放在 GitHub 仓库中而未随 npm 包分发。将其一次性下载到你的项目中即可：
+
+<Tabs>
+  <TabItem label="Claude Code（当前项目）">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p .claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+  <TabItem label="Claude Code（所有项目）">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p ~/.claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+</Tabs>
+
+上述命令会从 `main` 分支拉取面向最新版本的 Skill。如需匹配旧版本的库，请在 `git clone` 中加上 `--branch v<version>`（例如 `--branch v1.2.0`）。
+
+建议将 `.claude/skills/chillcrab-app-check` 提交到仓库中，让团队成员和 CI 助手都能共享。升级本库后，请重新下载以保持同步。
+
+由于该 Skill 会直接从已安装的依赖包（`node_modules/@chillcrab/app-check/dist/index.d.mts` 和 `examples/`）读取 API 定义，因此项目中必须先安装本库。
+
+### 其他 AI 助手
+
+即使是不自动加载 Skill 目录的助手，也通常会读取项目级指引文件。你可以将 `chillcrab-app-check` 文件夹复制到仓库任意位置（例如 `docs/agents/`），然后在 `AGENTS.md`（或对应助手的规则文件）中添加一行说明：
+
+```markdown
+- Before working on app attestation (@chillcrab/app-check, App Attest, Play Integrity, X-App-Check),
+  read docs/agents/chillcrab-app-check/SKILL.md and follow it.
+```
+
+## 使用方式
+
+直接用自然语言提出需求即可，助手会根据你的问题自动启用该 Skill：
+
+- “保护我们的 Express API，只允许我们的 iOS 和 Android 应用调用。”
+- “为 iOS 应用集成 App Attest，并在后端完成验证。”
+- “我们在负载均衡后运行了 4 个实例并使用 Redis，帮我接入 app check。”
+- “接入 Cloudflare 后请求报 `proof_invalid`，原因是什么？”
+- “我们的 Android 应用也上架了华为应用市场，应该选择哪种认证方式？”
+
+请像审查任何人工代码变更一样仔细审查助手的改动，尤其是生产环境配置：无论代码由谁编写，[生产环境检查清单](/app-check-lib/zh-cn/guide/production/#生产环境检查清单)都同样适用。
+
+## 阅读 Skill 源码
+
+- [SKILL.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/SKILL.md)
+- [references/backend.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/backend.md)
+- [references/clients.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/clients.md)
+- [references/troubleshooting.md](https://github.com/ChillCrabLtd/app-check-lib/blob/main/skills/chillcrab-app-check/references/troubleshooting.md)

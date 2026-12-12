@@ -1,0 +1,350 @@
+---
+title: Backend
+description: Configura createAppCheck, implementa un almacén compartido, monta las rutas de intercambio y verifica solicitudes de API en Express, Hono, node:http o Cloudflare Workers.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+El backend tiene tres tareas: crear el servicio una vez, exponer las **rutas de intercambio** que usa la app para obtener tokens y **verificar cada solicitud a la API** antes de que se ejecuten tus controladores.
+
+Todas las opciones, junto con su valor predeterminado, están documentadas en [`src/config.ts`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/src/config.ts). Esta página cubre las que necesitas y las decisiones detrás de ellas.
+
+## Crear el servicio
+
+```ts
+import { createAppCheck } from '@chillcrab/app-check';
+
+export const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store, // consulta más abajo
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: [process.env.ANDROID_CERT_SHA256!],
+    playIntegrity: {
+      responseKeys: {
+        decryptionKey: process.env.PLAY_INTEGRITY_DECRYPTION_KEY!,
+        verificationKey: process.env.PLAY_INTEGRITY_VERIFICATION_KEY!,
+      },
+      hardwareKey: {},
+    },
+    // o, en lugar de playIntegrity: keyAttestation: {}
+  },
+  proofHosts: ['api.example.com'],
+  onEvent: (event) => {
+    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
+    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+  },
+});
+```
+
+Créalo **una sola vez** por proceso (o por isolate de Worker) y reutilízalo: almacena en caché las claves importadas y la lista de revocación de Android.
+
+`createAppCheck` valida toda la configuración al inicio y lanza un `AppCheckError` con el código `misconfigured` cuando algo está mal: un secreto corto, una opción booleana pasada como la cadena `"false"`, un nombre de veredicto desconocido, ambos flujos de Android a la vez, etc. Un error de configuración falla al arrancar, no con el primer usuario.
+
+### El secreto
+
+`secret` firma los desafíos, y también los tokens a menos que uses [`tokenKeys`](#varios-servicios-tokens-es256). Debe tener al menos 32 caracteres, ser aleatorio y ser **diferente en cada entorno**:
+
+```bash
+openssl rand -base64 48
+```
+
+Para rotarlo, pasa una lista con el nuevo secreto primero y conserva el antiguo hasta que sus tokens y desafíos hayan caducado (una hora con los valores predeterminados):
+
+```ts
+secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
+```
+
+### Secciones de iOS y Android
+
+Configura las plataformas que distribuyes. Los detalles y el origen de cada valor están en las páginas de [iOS](/app-check-lib/es/guide/ios/) y [Android](/app-check-lib/es/guide/android/).
+
+| Opción | De dónde proviene |
+| --- | --- |
+| `ios.teamId` | Apple Developer → Membership: el prefijo de App ID de 10 caracteres |
+| `ios.bundleId` | El bundle ID de tu app; una lista si son varias apps |
+| `android.packageName` | El nombre de paquete de tu app; una lista si son varias apps |
+| `android.certificateSha256Digests` | Play Console → Integridad de la app → Firma de la app: SHA-256 de la **clave de firma de la app** (hexadecimal con dos puntos es válido) |
+| `android.playIntegrity.responseKeys` | Play Console → Integridad de la app → API de Play Integrity → Cifrado de respuestas |
+| `android.playIntegrity.googleApi` | Una cuenta de servicio del proyecto de Google Cloud vinculado en Play Console |
+
+## El almacén
+
+El almacén guarda los registros de claves de dispositivos, los desafíos usados y, con `oneTimeProofs`, los nonces de solicitudes ya usados. Verificar un token nunca accede al almacén.
+
+- **`MemoryStore`** sirve para un único proceso: pruebas, desarrollo local o un servidor pequeño único.
+- **Varias instancias** (contenedores, serverless, balanceador de carga) deben compartir un mismo almacén. Implementa la interfaz `AppCheckStore` sobre Redis, SQL o un servicio clave-valor.
+
+```ts
+interface AppCheckStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** Almacena solo si no existe o ha caducado, de forma atómica; indica si lo hizo. */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
+}
+```
+
+:::caution[add debe ser atómico]
+Con `ios` o `android` configurados, el almacén **debe** implementar `add` (a menos que desactives `oneTimeChallenges`). Es lo que garantiza que un desafío se use una sola vez incluso si dos solicitudes con él llegan al mismo instante a dos servidores distintos. Impleméntalo con una única operación atómica, como `SET key value NX EX ttl` en Redis o `INSERT … ON CONFLICT` en SQL, nunca como un `get` seguido de un `put`.
+:::
+
+### Redis
+
+```ts
+import { Redis } from 'ioredis';
+import type { AppCheckStore } from '@chillcrab/app-check';
+
+export class RedisStore implements AppCheckStore {
+  constructor(
+    private readonly redis: Redis,
+    private readonly prefix = 'app-check:',
+  ) {}
+
+  async get(key: string): Promise<string | null> {
+    return this.redis.get(this.prefix + key);
+  }
+
+  async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
+    if (options?.ttlSeconds !== undefined) await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds);
+    else await this.redis.set(this.prefix + key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.redis.del(this.prefix + key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    const result =
+      options?.ttlSeconds !== undefined
+        ? await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds, 'NX')
+        : await this.redis.set(this.prefix + key, value, 'NX');
+    return result === 'OK';
+  }
+}
+```
+
+### SQL
+
+Basta una sola tabla con `key`, `value` y fecha de caducidad. El [almacén de Cloudflare D1](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/cloudflare/src/store.ts) es una implementación SQL completa; su método `add` es un único upsert condicional que solo reemplaza una fila cuando ya ha caducado:
+
+```sql
+INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+  WHERE app_check_store.expires_at IS NOT NULL AND app_check_store.expires_at <= ?4
+```
+
+Elimina las filas caducadas periódicamente (el ejemplo de D1 lo hace mediante un trigger cron).
+
+## Montar las rutas de intercambio
+
+La app se comunica con siete rutas, todas `POST` con cuerpo JSON. No necesitas enrutarlas manualmente: la biblioteca se encarga de ello.
+
+| Ruta | Uso |
+| --- | --- |
+| `challenge` | Un desafío nuevo antes de cada atestación o renovación |
+| `ios/attest`, `ios/assert` | App Attest: registrar una clave y luego renovar tokens |
+| `android/play-integrity` o `android/key-attestation` | Registrar una clave de Android (un flujo, según la configuración) |
+| `android/assert` | Renovar un token de Android |
+| `debug` | Compilaciones de desarrollo que no pueden atestarse ([tokens de depuración](/app-check-lib/es/guide/testing/#tokens-de-depuración)) |
+
+Hay dos maneras de servirlas:
+
+<Tabs>
+  <TabItem label="Cualquier framework: handle">
+    ```ts
+    // route: la parte posterior a tu prefijo, p. ej. "ios/attest"; body: el objeto JSON analizado
+    const result = await appCheck.handle(route, body);
+    // result: { status, headers, body } — envíalo como JSON
+    ```
+  </TabItem>
+  <TabItem label="Request / Response: fetch">
+    ```ts
+    // Entrada Request estándar, salida Response estándar (Hono, Workers, Bun, Deno, route handlers de Next.js…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
+
+`fetch` también responde `405` para otros métodos, `404` para rutas desconocidas y rechaza cuerpos mayores de 64 KiB. Con `handle`, limita tú mismo el tamaño del cuerpo (64 KiB es más que suficiente) y responde con `405` a métodos distintos de `POST`.
+
+Coloca un **límite de tasa por IP** delante de estas rutas: son accesibles antes de que se haya demostrado nada.
+
+## Verificar solicitudes a la API
+
+Cada solicitud protegida incluye dos cabeceras añadidas por el cliente:
+
+- `X-App-Check`: el token,
+- `X-App-Check-Proof`: una firma realizada por la clave del dispositivo sobre esta solicitud (host, método, ruta con query, hora, un nonce, el SHA-256 del cuerpo y la cabecera `Authorization`).
+
+Verifícalas en un middleware, **antes** de que nada lea o analice el cuerpo.
+
+<Tabs>
+  <TabItem label="check (estilo Node)">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // no es necesario con proofHosts
+      method: request.method,
+      path: pathAndQuery, // exactamente como se solicitó, p. ej. /api/orders?page=2
+      authorization: header('authorization'), // también va firmada: null si falta
+      body: () => readBody(request), // bytes, null, una función o 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // lee un clon del cuerpo
+    ```
+  </TabItem>
+</Tabs>
+
+Cuando la verificación falla, **lanza** un `AppCheckError` (salvo en [modo de solo registro](/app-check-lib/es/guide/production/#despliegue-en-modo-de-solo-registro)). Conviértelo en una respuesta con `appCheck.errorResult(error)`, que devuelve `{ status, headers, body }` con un 401 y un código como `token_expired` o `proof_invalid`. Los clientes utilizan ese código para renovar y reintentar.
+
+Cuando la verificación pasa, `result.caller` te indica quién llama:
+
+```ts
+interface VerifiedAppToken {
+  platform: 'ios' | 'android';
+  appId: string; // "<teamId>.<bundleId>" en iOS, el nombre de paquete en Android
+  deviceId: string; // estable por instalación: "ios:…" / "android:…" ("debug:…" para tokens de depuración)
+  development: boolean; // entorno de desarrollo de App Attest
+  debug: boolean; // emitido por un token de depuración
+  // …y proofKey, issuedAt, expiresAt
+}
+```
+
+Usa `caller.deviceId` para límites de tasa y señales de abuso. No es una identidad de usuario: mantén tu propia autenticación y recuerda que una reinstalación genera un nuevo `deviceId`.
+
+### El cuerpo
+
+La prueba firma el SHA-256 del cuerpo, por lo que la verificación debe recibir exactamente los bytes tal como llegaron.
+
+| Valor de `body` | Cuándo usarlo |
+| --- | --- |
+| `Uint8Array` / `Buffer` | Ya tienes los bytes sin procesar |
+| `null` | La solicitud no tiene cuerpo |
+| `() => Promise<Uint8Array>` | Lectura diferida: solo se lee una vez que la firma es válida (evita leer cuerpos de llamantes no autenticados) |
+| `'unchecked'` | Subidas en streaming: se verifica la firma de la prueba y tú calculas el hash del flujo y lo comparas con el resumen de la cabecera de prueba |
+
+`checkRequest` lee un clon de hasta 8 MiB (`maxBodyBytes`), para que tu controlador pueda seguir leyendo el cuerpo después.
+
+### `Authorization` también va firmada
+
+La prueba cubre la cabecera `Authorization`, así que una solicitud capturada no puede reenviarse con las credenciales de otro usuario. Mantén las credenciales de usuario en `Authorization` (o en la ruta, query o cuerpo, que también van firmados). Las credenciales en cookies u otras cabeceras **no** están vinculadas a la prueba.
+
+### Detrás de un proxy: `proofHosts`
+
+La prueba firma el host al que la app envió la solicitud. Si un proxy, balanceador de carga o CDN reescribe la cabecera `Host`, o si pueden llegar solicitudes para otros nombres de host a este servicio, enumera tus nombres de host públicos:
+
+```ts
+proofHosts: ['api.example.com'], // con puerto salvo que sea 80 o 443
+```
+
+La prueba deberá estar firmada para uno de ellos, sin importar lo que diga `Host`. Configúralo en producción.
+
+## Recetas por framework
+
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
+
+    const app = express();
+
+    // Intercambios: JSON analizado, solo cuerpos pequeños.
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
+    });
+
+    // API: los bytes sin procesar, que son los que firma la prueba. Los controladores analizan req.body por su cuenta.
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // antes de que nada lea el cuerpo
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // Consulta examples/backend/app.ts para el archivo completo:
+    // handle() para /app-check/*, check() con lectura diferida del cuerpo para /api/*.
+    ```
+  </TabItem>
+</Tabs>
+
+Versiones completas y ejecutables:
+
+- [examples/backend](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/backend): `node:http` puro, sin framework.
+- [examples/cloudflare](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/cloudflare): Hono en Cloudflare Workers, con D1 como almacén, bindings de límite de tasa y limpieza por cron.
+
+## Varios servicios: tokens ES256
+
+Por defecto los tokens usan HS256: cada servicio que los verifica conoce `secret` y, por tanto, también podría emitirlos. Cuando otros servicios solo necesitan **verificar** tokens, fírmalos en su lugar con un par de claves ES256:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out token-key.pem
+openssl pkey -in token-key.pem -pubout -out token-key.pub.pem
+```
+
+```ts
+// El servicio que expone las rutas de intercambio (guarda la clave privada):
+createAppCheck({ secret, store, ios, android, tokenKeys: { privateKey: process.env.APP_CHECK_TOKEN_KEY! } });
+
+// Un servicio que solo verifica tokens y pruebas (sin secreto, sin almacén, sin plataformas):
+createAppCheck({ tokenKeys: { publicKeys: [process.env.APP_CHECK_TOKEN_PUBLIC_KEY!] }, proofHosts: ['api.example.com'] });
+```
+
+Configura el mismo `proofHosts` en todos los servicios, para que una prueba firmada para un host no pueda reutilizarse en otro.
+
+## Registro y monitorización
+
+`onEvent` se invoca tras cada intercambio y cada llamada a `check`/`checkRequest`:
+
+| Campo | Significado |
+| --- | --- |
+| `route` | La ruta de intercambio, o `'request'` para una verificación de API |
+| `ok` | Si pasó o falló |
+| `code`, `reason` | En caso de fallo: el código de error y el motivo específico (solo para tus registros) |
+| `platform`, `appId`, `deviceId` | Quién llamó, cuando se conoce |
+| `enforced` | En verificaciones de API: `false` en modo de solo registro |
+| `warning` | Algo sobre lo que alertar aunque haya funcionado, como una lista de revocación de Android desactualizada |
+
+Sin `onEvent`, la biblioteca sigue registrando errores del servidor y advertencias en la consola. Las respuestas de error solo llevan un mensaje genérico, nunca el motivo detallado, a menos que actives `exposeErrorDetails` (solo para desarrollo).

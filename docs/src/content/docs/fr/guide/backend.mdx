@@ -1,0 +1,350 @@
+---
+title: "Backend"
+description: "Configurez createAppCheck, implémentez un stockage partagé, montez les routes d'échange et vérifiez les requêtes API avec Express, Hono, node:http ou Cloudflare Workers."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Le backend a trois missions : créer le service une seule fois, exposer les **routes d'échange** que l'application utilise pour obtenir des jetons, et **vérifier chaque requête API** avant l'exécution de vos gestionnaires.
+
+Chaque option, avec sa valeur par défaut, est documentée dans [`src/config.ts`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/src/config.ts). Cette page présente celles dont vous avez besoin et les choix qui les sous-tendent.
+
+## Créer le service
+
+```ts
+import { createAppCheck } from '@chillcrab/app-check';
+
+export const appCheck = createAppCheck({
+  secret: process.env.APP_CHECK_SECRET!,
+  store, // voir ci-dessous
+  ios: { teamId: 'ABCDE12345', bundleId: 'com.example.app' },
+  android: {
+    packageName: 'com.example.app',
+    certificateSha256Digests: [process.env.ANDROID_CERT_SHA256!],
+    playIntegrity: {
+      responseKeys: {
+        decryptionKey: process.env.PLAY_INTEGRITY_DECRYPTION_KEY!,
+        verificationKey: process.env.PLAY_INTEGRITY_VERIFICATION_KEY!,
+      },
+      hardwareKey: {},
+    },
+    // ou, à la place de playIntegrity : keyAttestation: {}
+  },
+  proofHosts: ['api.example.com'],
+  onEvent: (event) => {
+    if (!event.ok) console.warn('[app-check]', event.route, event.code, event.reason);
+    if (event.warning) console.warn('[app-check]', event.route, event.warning);
+  },
+});
+```
+
+Créez-le **une seule fois** par processus (ou par isolat Worker) et réutilisez-le : il met en cache les clés importées et la liste de révocation Android.
+
+`createAppCheck` valide toute la configuration dès le départ et lève une `AppCheckError` avec le code `misconfigured` si quelque chose ne va pas : un secret trop court, une option booléenne passée sous forme de chaîne `"false"`, un nom de verdict inconnu, les deux flux Android activés en même temps, etc. Une erreur de configuration échoue au démarrage, pas au premier utilisateur.
+
+### Le secret
+
+`secret` signe les défis, ainsi que les jetons sauf si vous utilisez [`tokenKeys`](#plusieurs-services--jetons-es256). Il doit comporter au moins 32 caractères, être aléatoire et **différent dans chaque environnement** :
+
+```bash
+openssl rand -base64 48
+```
+
+Pour le renouveler, passez une liste avec le nouveau secret en premier et conservez l'ancien jusqu'à l'expiration de ses jetons et défis (une heure par défaut) :
+
+```ts
+secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
+```
+
+### Sections iOS et Android
+
+Configurez les plateformes que vous publiez. Les détails et la provenance de chaque valeur figurent sur les pages [iOS](/app-check-lib/fr/guide/ios/) et [Android](/app-check-lib/fr/guide/android/).
+
+| Option | Où la trouver |
+| --- | --- |
+| `ios.teamId` | Apple Developer → Membership : le préfixe d'App ID de 10 caractères |
+| `ios.bundleId` | Le bundle ID de votre application ; une liste pour plusieurs applications |
+| `android.packageName` | Le nom du package de votre application ; une liste pour plusieurs applications |
+| `android.certificateSha256Digests` | Play Console → Intégrité de l'application → Signature d'application : SHA-256 de la **clé de signature d'application** (format hexadécimal avec deux-points accepté) |
+| `android.playIntegrity.responseKeys` | Play Console → Intégrité de l'application → API Play Integrity → Chiffrement des réponses |
+| `android.playIntegrity.googleApi` | Un compte de service du projet Google Cloud associé dans Play Console |
+
+## Le stockage
+
+Le stockage conserve les enregistrements de clés d'appareil, les défis utilisés et, avec `oneTimeProofs`, les nonces de requêtes utilisés. Vérifier un jeton n'y accède jamais.
+
+- **`MemoryStore`** convient pour un seul processus : tests, développement local, petit serveur unique.
+- **Plusieurs instances** (conteneurs, serverless, répartiteur de charge) doivent partager un même stockage. Implémentez l'interface `AppCheckStore` sur Redis, SQL ou un service clé-valeur.
+
+```ts
+interface AppCheckStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  /** Stocke uniquement si absent ou expiré, de façon atomique ; indique si l'opération a réussi. */
+  add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
+}
+```
+
+:::caution[add doit être atomique]
+Lorsque `ios` ou `android` est configuré, le stockage **doit** implémenter `add` (sauf si vous désactivez `oneTimeChallenges`). C'est ce qui garantit qu'un défi n'est utilisé qu'une seule fois même si deux requêtes le transportant arrivent au même instant sur deux serveurs. Implémentez-le avec une seule opération atomique, comme `SET key value NX EX ttl` sous Redis ou `INSERT … ON CONFLICT` en SQL, jamais par un `get` suivi d'un `put`.
+:::
+
+### Redis
+
+```ts
+import { Redis } from 'ioredis';
+import type { AppCheckStore } from '@chillcrab/app-check';
+
+export class RedisStore implements AppCheckStore {
+  constructor(
+    private readonly redis: Redis,
+    private readonly prefix = 'app-check:',
+  ) {}
+
+  async get(key: string): Promise<string | null> {
+    return this.redis.get(this.prefix + key);
+  }
+
+  async put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void> {
+    if (options?.ttlSeconds !== undefined) await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds);
+    else await this.redis.set(this.prefix + key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.redis.del(this.prefix + key);
+  }
+
+  async add(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean> {
+    const result =
+      options?.ttlSeconds !== undefined
+        ? await this.redis.set(this.prefix + key, value, 'EX', options.ttlSeconds, 'NX')
+        : await this.redis.set(this.prefix + key, value, 'NX');
+    return result === 'OK';
+  }
+}
+```
+
+### SQL
+
+Une seule table contenant `key`, `value` et une date d'expiration suffit. Le [stockage Cloudflare D1](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/cloudflare/src/store.ts) fournit une implémentation SQL complète ; son `add` est un upsert conditionnel qui ne remplace une ligne qu'une fois expirée :
+
+```sql
+INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+  WHERE app_check_store.expires_at IS NOT NULL AND app_check_store.expires_at <= ?4
+```
+
+Supprimez périodiquement les lignes expirées (l'exemple D1 le fait via un déclencheur cron).
+
+## Monter les routes d'échange
+
+L'application appelle sept routes, toutes en `POST` avec un corps JSON. Vous n'avez pas à les router vous-même : la bibliothèque s'en charge.
+
+| Route | Usage |
+| --- | --- |
+| `challenge` | Un défi frais avant chaque attestation ou renouvellement |
+| `ios/attest`, `ios/assert` | App Attest : enregistrer une clé, puis renouveler les jetons |
+| `android/play-integrity` ou `android/key-attestation` | Enregistrer une clé Android (un seul flux, selon votre configuration) |
+| `android/assert` | Renouveler un jeton Android |
+| `debug` | Builds de développement ne pouvant pas s'attester ([jetons de débogage](/app-check-lib/fr/guide/testing/#jetons-de-débogage)) |
+
+Deux façons de les servir :
+
+<Tabs>
+  <TabItem label="Tout framework : handle">
+    ```ts
+    // route : la partie après votre préfixe, ex. "ios/attest" ; body : l'objet JSON parsé
+    const result = await appCheck.handle(route, body);
+    // result : { status, headers, body } — renvoyez-le en JSON
+    ```
+  </TabItem>
+  <TabItem label="Request / Response : fetch">
+    ```ts
+    // Request standard en entrée, Response standard en sortie (Hono, Workers, Bun, Deno, route handlers Next.js…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
+
+`fetch` répond aussi `405` pour les autres méthodes, `404` pour les routes inconnues, et refuse les corps dépassant 64 Kio. Avec `handle`, limitez vous-même la taille du corps (64 Kio suffisent largement) et répondez `405` aux requêtes autres que `POST`.
+
+Placez une **limitation de débit par IP** devant ces routes : elles sont accessibles avant que quoi que ce soit soit prouvé.
+
+## Vérifier les requêtes API
+
+Chaque requête protégée comporte deux en-têtes ajoutés par le client :
+
+- `X-App-Check` : le jeton ;
+- `X-App-Check-Proof` : une signature réalisée par la clé d'appareil sur cette requête (hôte, méthode, chemin avec paramètres de requête, horodatage, nonce, SHA-256 du corps et en-tête `Authorization`).
+
+Vérifiez-les dans un middleware, **avant** que quoi que ce soit ne lise ou ne parse le corps.
+
+<Tabs>
+  <TabItem label="check (style Node)">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // inutile avec proofHosts
+      method: request.method,
+      path: pathAndQuery, // exactement tel que reçu, ex. /api/orders?page=2
+      authorization: header('authorization'), // signé aussi : null si absent
+      body: () => readBody(request), // octets, null, une fonction ou 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // lit un clone du corps
+    ```
+  </TabItem>
+</Tabs>
+
+Lorsque la vérification échoue, elle **lève** une `AppCheckError` (sauf en [mode journalisation seule](/app-check-lib/fr/guide/production/#déployer-en-mode-journalisation-seule)). Transformez-la en réponse avec `appCheck.errorResult(error)`, qui renvoie `{ status, headers, body }` avec un statut 401 et un code tel que `token_expired` ou `proof_invalid`. Les clients utilisent ce code pour renouveler leur jeton et réessayer.
+
+Lorsque la vérification réussit, `result.caller` vous indique qui appelle :
+
+```ts
+interface VerifiedAppToken {
+  platform: 'ios' | 'android';
+  appId: string; // "<teamId>.<bundleId>" sur iOS, nom du package sur Android
+  deviceId: string; // stable par installation : "ios:…" / "android:…" ("debug:…" pour les jetons de débogage)
+  development: boolean; // environnement de développement App Attest
+  debug: boolean; // émis pour un jeton de débogage
+  // …et proofKey, issuedAt, expiresAt
+}
+```
+
+Utilisez `caller.deviceId` pour la limitation de débit et la détection d'abus. Ce n'est pas une identité utilisateur : conservez votre propre authentification et gardez à l'esprit qu'une réinstallation génère un nouveau `deviceId`.
+
+### Le corps
+
+La preuve signe le SHA-256 du corps : la vérification doit donc recevoir exactement les octets arrivés sur le réseau.
+
+| Valeur de `body` | Quand l'utiliser |
+| --- | --- |
+| `Uint8Array` / `Buffer` | Vous disposez déjà des octets bruts |
+| `null` | La requête n'a pas de corps |
+| `() => Promise<Uint8Array>` | Lecture paresseuse : uniquement une fois la signature validée (évite de lire les corps d'appelants non authentifiés) |
+| `'unchecked'` | Envois en streaming : la signature de la preuve est vérifiée, et vous hachez le flux vous-même pour le comparer à l'empreinte contenue dans l'en-tête de preuve |
+
+`checkRequest` lit un clone jusqu'à 8 Mio (`maxBodyBytes`), de sorte que votre gestionnaire peut toujours lire le corps ensuite.
+
+### `Authorization` est signé
+
+La preuve couvre l'en-tête `Authorization`, afin qu'une requête capturée ne puisse pas être renvoyée avec les identifiants d'un autre utilisateur. Conservez les identifiants utilisateur dans `Authorization` (ou dans le chemin, la chaîne de requête ou le corps, qui sont également signés). Les identifiants stockés dans des cookies ou d'autres en-têtes ne sont **pas** liés à la preuve.
+
+### Derrière un proxy : `proofHosts`
+
+La preuve signe l'hôte auquel l'application a envoyé la requête. Si un proxy, un répartiteur de charge ou un CDN réécrit l'en-tête `Host`, ou si des requêtes destinées à d'autres noms d'hôte peuvent atteindre ce service, listez vos noms d'hôte publics :
+
+```ts
+proofHosts: ['api.example.com'], // avec le port sauf s'il s'agit de 80 ou 443
+```
+
+La preuve doit alors être signée pour l'un d'entre eux, quelle que soit la valeur de `Host`. Définissez cette option en production.
+
+## Recettes par framework
+
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
+
+    const app = express();
+
+    // Échanges : JSON parsé, petits corps uniquement.
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
+    });
+
+    // API : octets bruts, que la preuve signe. Les gestionnaires parsent req.body eux-mêmes.
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // avant que quoi que ce soit ne lise le corps
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // Voir examples/backend/app.ts pour le fichier complet :
+    // handle() pour /app-check/*, check() avec lecture paresseuse du corps pour /api/*.
+    ```
+  </TabItem>
+</Tabs>
+
+Versions complètes et exécutables :
+
+- [examples/backend](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/backend) : pur `node:http`, sans framework.
+- [examples/cloudflare](https://github.com/ChillCrabLtd/app-check-lib/tree/main/examples/cloudflare) : Hono sur Cloudflare Workers, avec D1 comme stockage, des liaisons de limitation de débit et une purge par cron.
+
+## Plusieurs services : jetons ES256
+
+Par défaut, les jetons utilisent HS256 : chaque service qui les vérifie détient `secret` et pourrait donc aussi en émettre. Lorsque d'autres services n'ont besoin que de **vérifier** les jetons, signez-les plutôt avec une paire de clés ES256 :
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out token-key.pem
+openssl pkey -in token-key.pem -pubout -out token-key.pub.pem
+```
+
+```ts
+// Le service qui expose les routes d'échange (détient la clé privée) :
+createAppCheck({ secret, store, ios, android, tokenKeys: { privateKey: process.env.APP_CHECK_TOKEN_KEY! } });
+
+// Un service qui ne fait que vérifier jetons et preuves (pas de secret, pas de stockage, pas de plateformes) :
+createAppCheck({ tokenKeys: { publicKeys: [process.env.APP_CHECK_TOKEN_PUBLIC_KEY!] }, proofHosts: ['api.example.com'] });
+```
+
+Configurez les mêmes `proofHosts` sur chaque service, afin qu'une preuve signée pour un hôte ne puisse pas être rejouée sur un autre.
+
+## Journalisation et supervision
+
+`onEvent` est appelé après chaque échange et chaque `check`/`checkRequest` :
+
+| Champ | Signification |
+| --- | --- |
+| `route` | La route d'échange, ou `'request'` pour une vérification API |
+| `ok` | Réussite ou échec |
+| `code`, `reason` | En cas d'échec : le code d'erreur et la raison précise (uniquement pour vos journaux) |
+| `platform`, `appId`, `deviceId` | L'appelant, lorsqu'il est connu |
+| `enforced` | Vérifications API : `false` en mode journalisation seule |
+| `warning` | Point à surveiller par alerte même si l'opération a réussi, comme une liste de révocation Android obsolète |
+
+Sans `onEvent`, la bibliothèque continue d'écrire les erreurs serveur et les avertissements dans la console. Les réponses d'erreur ne contiennent qu'un message générique, jamais la raison, sauf si vous activez `exposeErrorDetails` (en développement uniquement).
