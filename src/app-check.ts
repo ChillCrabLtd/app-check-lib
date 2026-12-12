@@ -441,9 +441,9 @@ class AppCheckService implements AppCheck {
     this.challengeTtlSeconds = seconds(config.challengeTtlSeconds, 300, 'challengeTtlSeconds');
     this.clockSkewSeconds = seconds(config.clockSkewSeconds, 60, 'clockSkewSeconds', 0);
     this.proofMaxAgeSeconds = seconds(config.proofMaxAgeSeconds, 60, 'proofMaxAgeSeconds');
-    this.oneTimeChallenges = config.oneTimeChallenges ?? this.store != null;
-    this.oneTimeProofs = config.oneTimeProofs ?? false;
-    this.exposeErrorDetails = config.exposeErrorDetails ?? false;
+    this.oneTimeChallenges = flag(config.oneTimeChallenges, 'oneTimeChallenges', this.store !== undefined);
+    this.oneTimeProofs = flag(config.oneTimeProofs, 'oneTimeProofs', false);
+    this.exposeErrorDetails = flag(config.exposeErrorDetails, 'exposeErrorDetails', false);
     this.enforce = enforceOption(config.enforce);
     // null, as for other options, means unset.
     this.onEvent = hook(config.onEvent ?? undefined, 'onEvent');
@@ -458,6 +458,10 @@ class AppCheckService implements AppCheck {
     // Without an atomic add, concurrent copies of one proof could all get through.
     if (this.oneTimeProofs && typeof this.store?.add !== 'function') {
       throw new AppCheckError('misconfigured', 'oneTimeProofs requires a store that implements add');
+    }
+    // Likewise concurrent exchanges with one challenge, each of which would get a token.
+    if (this.oneTimeChallenges && (config.ios || config.android) && typeof this.store?.add !== 'function') {
+      throw new AppCheckError('misconfigured', 'ios and android require a store that implements add (or oneTimeChallenges: false)');
     }
     if (config.proofHosts !== undefined) {
       const hosts = Array.isArray(config.proofHosts)
@@ -489,7 +493,7 @@ class AppCheckService implements AppCheck {
       this.tokenTtlSeconds,
       this.clockSkewSeconds,
       this.debugTokens.length > 0,
-      config.acceptDevelopmentTokens ?? this.ios?.allowDevelopment ?? false,
+      flag(config.acceptDevelopmentTokens, 'acceptDevelopmentTokens', this.ios?.allowDevelopment ?? false),
     );
 
     // So `fetch` can be passed around as a plain request handler.
@@ -522,7 +526,7 @@ class AppCheckService implements AppCheck {
     }
     return {
       appIds: bundleIds.map((bundleId) => `${ios.teamId}.${bundleId}`),
-      allowDevelopment: ios.allowDevelopment ?? false,
+      allowDevelopment: flag(ios.allowDevelopment, 'ios.allowDevelopment', false),
       keyTtlSeconds: seconds(ios.keyTtlSeconds, 90 * DAY_SECONDS, 'ios.keyTtlSeconds'),
       reattestAfterSeconds:
         ios.reattestAfterSeconds === undefined ? undefined : seconds(ios.reattestAfterSeconds, 0, 'ios.reattestAfterSeconds'),
@@ -587,9 +591,9 @@ class AppCheckService implements AppCheck {
       needsPackageName: !config.responseKeys,
       appRecognition,
       deviceIntegrity,
-      requireLicensed: config.requireLicensed ?? false,
+      requireLicensed: flag(config.requireLicensed, `${name}.requireLicensed`, false),
       playProtect,
-      allowTestResponses: config.allowTestResponses ?? false,
+      allowTestResponses: flag(config.allowTestResponses, `${name}.allowTestResponses`, false),
       reattestAfterSeconds: seconds(config.reattestAfterSeconds, 30 * DAY_SECONDS, 'android.playIntegrity.reattestAfterSeconds'),
       check: hook(config.checkVerdict, 'android.playIntegrity.checkVerdict'),
       hardwareKey: config.hardwareKey ? resolveHardwareKey(config.hardwareKey) : undefined,
@@ -693,7 +697,8 @@ class AppCheckService implements AppCheck {
         clientDataHash: await sha256(utf8(input.challenge)),
         publicKey: base64Decode(record.pk),
         appId: record.app,
-        previousCounter: record.c,
+        // A record without a readable counter (hand-edited, say) counts from 0, as right after attestation.
+        previousCounter: Number.isSafeInteger(record.c) && record.c >= 0 ? record.c : 0,
       });
       const response = await this.issueToken(
         { platform: 'ios', appId: record.app, deviceId, proofKey: proofKeyOf(base64Decode(record.pk)), development },
@@ -1217,13 +1222,14 @@ class AppCheckService implements AppCheck {
     }
   }
 
-  /** Records `key` and returns true, or returns false when it is already recorded. Atomic when the store has `add`. */
+  /**
+   * Records `key` and returns true, or returns false when it is already recorded, atomically.
+   * Only called when the constructor made sure the store implements `add`.
+   */
   private async addOnce(key: string, ttlSeconds: number): Promise<boolean> {
     const store = this.requireStore();
-    if (store.add) return store.add(key, '1', { ttlSeconds });
-    if ((await store.get(key)) !== null) return false;
-    await store.put(key, '1', { ttlSeconds });
-    return true;
+    if (!store.add) throw new AppCheckError('misconfigured', 'the store does not implement add');
+    return store.add(key, '1', { ttlSeconds });
   }
 
   /**
@@ -1356,9 +1362,14 @@ class AppCheckService implements AppCheck {
 
 /** `enforce`, in the configuration or a call: true when unset, and nothing but a boolean otherwise. */
 function enforceOption(value: unknown): boolean {
-  if (value === undefined || value === null) return true;
+  return flag(value, 'enforce', true);
+}
+
+/** A boolean option: `fallback` when unset (`undefined` or `null`), and nothing but a boolean otherwise. */
+function flag(value: unknown, name: string, fallback: boolean): boolean {
+  if (value === undefined || value === null) return fallback;
   // A string such as "false" from an env var must not be read either way.
-  if (typeof value !== 'boolean') throw new AppCheckError('misconfigured', 'enforce must be true or false');
+  if (typeof value !== 'boolean') throw new AppCheckError('misconfigured', `${name} must be true or false`);
   return value;
 }
 
@@ -1415,8 +1426,8 @@ function resolveKeyAttestation(config: KeyAttestationConfig): ResolvedKeyAttesta
   return {
     roots,
     ...boot,
-    requireStrongBox: config.requireStrongBox ?? false,
-    requireRemoteProvisioning: config.requireRemoteProvisioning ?? false,
+    requireStrongBox: flag(config.requireStrongBox, 'android.keyAttestation.requireStrongBox', false),
+    requireRemoteProvisioning: flag(config.requireRemoteProvisioning, 'android.keyAttestation.requireRemoteProvisioning', false),
     minPatchLevel,
     reattestAfterSeconds: seconds(config.reattestAfterSeconds, 30 * DAY_SECONDS, 'android.keyAttestation.reattestAfterSeconds'),
     revocation: revocationList(config.revocationList, 'android.keyAttestation.revocationList'),
@@ -1562,7 +1573,7 @@ function resolveStore(store: AppCheckStore | null | undefined): AppCheckStore | 
     ['get', 'put', 'delete'].some((method) => typeof methods[method] !== 'function') ||
     (methods.add !== undefined && typeof methods.add !== 'function')
   ) {
-    throw new AppCheckError('misconfigured', 'store must implement get, put and delete (and optionally add)');
+    throw new AppCheckError('misconfigured', 'store must implement get, put and delete; add, when present, must be a function');
   }
   return store;
 }
@@ -1574,8 +1585,9 @@ function revocationList(value: unknown, name: string): RevocationList | undefine
     throw new AppCheckError('misconfigured', `${name} must be false or an object`);
   }
   const options = value as { fetch?: typeof fetch; url?: string } | undefined;
-  if (options?.url !== undefined && !(typeof options.url === 'string' && /^https?:$/.test(URL.parse(options.url)?.protocol ?? ''))) {
-    throw new AppCheckError('misconfigured', `${name}.url must be an http(s) URL`);
+  // Over plain HTTP, anyone on the path could hand over an empty list.
+  if (options?.url !== undefined && !(typeof options.url === 'string' && URL.parse(options.url)?.protocol === 'https:')) {
+    throw new AppCheckError('misconfigured', `${name}.url must be an https URL`);
   }
   if (options?.fetch !== undefined && typeof options.fetch !== 'function') {
     throw new AppCheckError('misconfigured', `${name}.fetch must be a function`);
@@ -1649,8 +1661,8 @@ function resolveHardwareKey(config: PlayIntegrityHardwareKeyConfig): ResolvedHar
   return {
     roots: parseRoots(config.rootCertificates, `${name}.rootCertificates`),
     ...resolveBootPolicy(config, name),
-    requireStrongBox: config.requireStrongBox ?? false,
-    requireRemoteProvisioning: config.requireRemoteProvisioning ?? false,
+    requireStrongBox: flag(config.requireStrongBox, `${name}.requireStrongBox`, false),
+    requireRemoteProvisioning: flag(config.requireRemoteProvisioning, `${name}.requireRemoteProvisioning`, false),
     revocation: revocationList(config.revocationList, `${name}.revocationList`),
   };
 }
@@ -1661,8 +1673,10 @@ function resolveBootPolicy(
   name: string,
 ): { bootStates: VerifiedBootState[]; selfSignedBootKeys: Uint8Array[]; acceptedBootKeys: Set<string> } {
   const bootStates = config.bootStates ?? ['verified'];
-  if (!Array.isArray(bootStates) || bootStates.length === 0 || bootStates.some((state) => !BOOT_STATES.includes(state))) {
-    throw new AppCheckError('misconfigured', `${name}.bootStates accepts ${BOOT_STATES.join(', ')}`);
+  // 'failed' means the OS did not pass verified boot: nothing it reports can be trusted.
+  const accepted: readonly VerifiedBootState[] = BOOT_STATES.filter((state) => state !== 'failed');
+  if (!Array.isArray(bootStates) || bootStates.length === 0 || bootStates.some((state) => !accepted.includes(state))) {
+    throw new AppCheckError('misconfigured', `${name}.bootStates accepts ${accepted.join(', ')}`);
   }
   const selfSignedBootKeys = (stringList(config.selfSignedBootKeys, `${name}.selfSignedBootKeys`) ?? []).map((key) =>
     decodeDigest(key, `${name}.selfSignedBootKeys`),

@@ -31,7 +31,11 @@ export interface AppCheckConfig {
    * never accepted by a server set up for the other.
    */
   tokenKeys?: TokenKeysConfig;
-  /** Where device keys live (`MemoryStore`, or your own over Redis, SQL…). Required as soon as `ios` or `android` is configured. */
+  /**
+   * Where device keys live (`MemoryStore`, or your own over Redis, SQL…). Required as soon
+   * as `ios` or `android` is configured, and then it must implement `add` (unless
+   * `oneTimeChallenges` is false).
+   */
   store?: AppCheckStore;
   ios?: IosConfig;
   android?: AndroidConfig;
@@ -55,9 +59,11 @@ export interface AppCheckConfig {
   /** How long a challenge stays usable. Default 300 (5 minutes). */
   challengeTtlSeconds?: number;
   /**
-   * Record used challenges in the store and refuse to accept one twice. Default true
-   * when a `store` is set. Costs a read and a write per exchange. Concurrent requests
-   * with one challenge are only refused reliably when the store implements `add`.
+   * Record used challenges in the store and refuse to accept one twice, even from
+   * concurrent requests (with the store's atomic `add`). Default true when a `store` is
+   * set. Costs a read and a write per exchange. Turning it off lets a captured exchange be
+   * replayed until its challenge expires, and an App Attest assertion's counter is then
+   * the only check against that.
    */
   oneTimeChallenges?: boolean;
   /** `iss` claim of issued tokens: 1 to 256 printable ASCII characters, without `"` or `\`. Default "app-check". */
@@ -227,7 +233,7 @@ export interface KeyAttestationConfig {
    * Accepted verified boot states. Default `['verified']`: locked bootloader running
    * the manufacturer's OS. Adding `'self-signed'` admits locked devices running a
    * user-installed OS, but only those listed in `selfSignedBootKeys`. With
-   * `'unverified'` the reported app identity can be forged.
+   * `'unverified'` the reported app identity can be forged. `'failed'` is refused.
    */
   bootStates?: VerifiedBootState[];
   /**
@@ -268,7 +274,7 @@ export interface KeyAttestationConfig {
   /**
    * Google's attestation certificate status list, fetched about once a day.
    * Pass `false` to skip revocation checks (not recommended: leaked attestation
-   * keys are only caught through this list).
+   * keys are only caught through this list). A `url` override must be https.
    *
    * When the list cannot be refreshed, the last copy stays in use, and `onEvent` gets a
    * `warning` once it is 3 days old: alert on it. Once it is 14 days old, new attestations

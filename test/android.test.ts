@@ -87,6 +87,11 @@ describe('real key attestation chains', () => {
     expect(evaluateKeyDescription(description, { ...policy, packageName: 'com.evil.clone' })).toMatch(/different package/);
     expect(evaluateKeyDescription(description, { ...policy, certificateDigests: [new Uint8Array(32)] })).toMatch(/not signed/);
     expect(evaluateKeyDescription(description, { ...policy, challenge: utf8('other') })).toMatch(/challenge/);
+    // A StrongBox claim needs the chain's word for it: leaving chainSecurityLevel out does not skip that.
+    const strongbox = { ...description, attestationSecurityLevel: 'strongbox', keyMintSecurityLevel: 'strongbox' } as const;
+    expect(evaluateKeyDescription(strongbox, policy)).toMatch(/StrongBox claim is not backed/);
+    expect(evaluateKeyDescription(strongbox, { ...policy, chainSecurityLevel: 'trusted-environment' })).toMatch(/StrongBox claim is not backed/);
+    expect(evaluateKeyDescription(strongbox, { ...policy, chainSecurityLevel: 'strongbox' })).toBeUndefined();
 
     // Importable as the device key.
     await expect(crypto.subtle.importKey('spki', result.publicKey as Uint8Array<ArrayBuffer>, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])).resolves.toBeDefined();
@@ -138,6 +143,10 @@ describe('real key attestation chains', () => {
       /issuer does not match|signature is invalid/,
     );
     await expect(verifyKeyAttestation({ ...base(pixel), roots: [googleRoots[0]] })).rejects.toThrow(/Google hardware attestation root/);
+    // A second copy of the root would otherwise sit at the top of the chain, as if it were an intermediate.
+    const factory = loadVector('blueline_sdk28_TEE_EC_NONE');
+    const root = factory.chain[factory.chain.length - 1];
+    await expect(verifyKeyAttestation({ ...base(factory), chain: [...factory.chain, root] })).rejects.toThrow(/self-issued certificate below the root/);
     const tampered = pixel.chain.map((certificate) => certificate.slice());
     tampered[0][tampered[0].length - 5] ^= 1;
     await expect(verifyKeyAttestation({ ...base(pixel), chain: tampered })).rejects.toThrow(/signature/);
@@ -896,11 +905,13 @@ describe('Android key attestation flow', () => {
       expect(() => createAppCheck({ secret: SECRET, store: new MemoryStore(), android: { ...android, keyAttestation } })).toThrow(
         expect.objectContaining({ code: 'misconfigured', message: expect.stringMatching(message) }),
       );
-    misconfigured({ bootStates: ['verifed' as never] }, /bootStates accepts verified, self-signed, unverified, failed/);
+    misconfigured({ bootStates: ['verifed' as never] }, /bootStates accepts verified, self-signed, unverified$/);
+    misconfigured({ bootStates: ['verified', 'failed'] }, /bootStates accepts verified, self-signed, unverified$/);
     misconfigured({ bootStates: [] }, /bootStates/);
     misconfigured({ bootStates: 'verified' as never }, /bootStates/);
     misconfigured({ revocationList: { url: 'nope' } }, /revocationList\.url/);
     misconfigured({ revocationList: { url: 'file:///etc/status.json' } }, /revocationList\.url/);
+    misconfigured({ revocationList: { url: 'http://status.example/list' } }, /revocationList\.url must be an https URL/);
     misconfigured({ revocationList: { fetch: 'fetch' as never } }, /revocationList\.fetch/);
     expect(() =>
       createAppCheck({ secret: SECRET, store: new MemoryStore(), android: { ...android, keyAttestation: { revocationList: { url: 'https://status.example/list' } } } }),

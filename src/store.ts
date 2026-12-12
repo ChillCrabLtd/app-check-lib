@@ -20,10 +20,11 @@ export interface AppCheckStore {
   put(key: string, value: string, options?: { ttlSeconds?: number }): Promise<void>;
   delete(key: string): Promise<void>;
   /**
-   * Optional: stores the value only if the key is absent (or expired) and says whether it
-   * did, in one atomic step, like Redis `SET key value NX EX ttl`. With it, a challenge or
-   * proof nonce cannot be used twice even by concurrent requests; without it the library
-   * falls back to `get` then `put`, which leaves a short race between instances.
+   * Stores the value only if the key is absent (or expired) and says whether it did, in
+   * one atomic step, like Redis `SET key value NX EX ttl`, so a challenge or proof nonce
+   * cannot be used twice even by concurrent requests. Required with `ios` or `android`
+   * (unless `oneTimeChallenges` is false) and with `oneTimeProofs`; a service that only
+   * verifies tokens can leave it out.
    */
   add?(key: string, value: string, options?: { ttlSeconds?: number }): Promise<boolean>;
 }

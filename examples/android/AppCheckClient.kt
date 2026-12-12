@@ -111,6 +111,8 @@ class AppCheckClient(
 ) {
     private val baseUrl = baseUrl.trimEnd('/')
     private val preferences = context.applicationContext.getSharedPreferences("app_check", Context.MODE_PRIVATE)
+    /** Sent with each attestation: a server that decodes through Google and serves several packages needs it. */
+    private val packageName: String = context.applicationContext.packageName
     private val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
     /**
@@ -282,6 +284,7 @@ class AppCheckClient(
             .put("integrityToken", integrityToken)
             .put("publicKey", base64(publicKey))
             .put("signature", base64(sign(privateKey, challenge.toByteArray())))
+            .put("packageName", packageName)
         if (attestKey) body.put("certificateChain", certificateChain())
         return submitAttestation("android/play-integrity", body, publicKey)
     }
@@ -301,6 +304,7 @@ class AppCheckClient(
             .put("challenge", challenge)
             .put("certificateChain", certificateChain())
             .put("signature", base64(sign(privateKey, challenge.toByteArray())))
+            .put("packageName", packageName)
         return submitAttestation("android/key-attestation", body, publicKey)
     }
 

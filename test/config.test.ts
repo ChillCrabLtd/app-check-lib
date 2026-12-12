@@ -41,8 +41,20 @@ describe('configuration shapes', () => {
       ['store without delete', (config) => (config.store = { get: memory.get.bind(memory), put: memory.put.bind(memory) })],
       ['store.add not a function', (config) => (config.store = { ...methodsOf(memory), add: 'yes' })],
       ['store as a string', (config) => (config.store = 'redis://localhost')],
+      ['a store without add, with platforms', (config) => (config.store = methodsOf(memory))],
       ['onEvent', (config) => (config.onEvent = 'log')],
       ['enforce as a string', (config) => (config.enforce = 'false')],
+      // Each would turn a check off if a string from an env var counted as true.
+      ['allowDevelopment as a string', (config) => (config.ios.allowDevelopment = 'false')],
+      ['acceptDevelopmentTokens as a string', (config) => (config.acceptDevelopmentTokens = 'false')],
+      ['allowTestResponses as a string', (config) => (config.android.playIntegrity.allowTestResponses = 'false')],
+      ['exposeErrorDetails as a string', (config) => (config.exposeErrorDetails = 'false')],
+      ['oneTimeChallenges as a string', (config) => (config.oneTimeChallenges = 'true')],
+      ['oneTimeProofs as a number', (config) => (config.oneTimeProofs = 1)],
+      ['requireLicensed as a string', (config) => (config.android.playIntegrity.requireLicensed = 'true')],
+      ['hardwareKey.requireStrongBox as a string', (config) => (config.android.playIntegrity.hardwareKey = { requireStrongBox: 'true' })],
+      ['requireRemoteProvisioning as a string', (config) => (keyAttestation(config), (config.android.keyAttestation.requireRemoteProvisioning = 'true'))],
+      ['requireStrongBox as a string', (config) => (keyAttestation(config), (config.android.keyAttestation.requireStrongBox = 'true'))],
       ['now', (config) => (config.now = 1_700_000_000_000)],
       ['empty issuer', (config) => (config.issuer = '')],
       ['issuer too long', (config) => (config.issuer = 'x'.repeat(257))],
@@ -97,13 +109,15 @@ describe('configuration shapes', () => {
     const memory = new MemoryStore();
     const accepted: Array<[string, Edit]> = [
       ['no store on a service without platforms', (config) => (delete config.ios, delete config.android, delete config.store)],
-      ['a store without add', (config) => (config.store = { get: memory.get.bind(memory), put: memory.put.bind(memory), delete: memory.delete.bind(memory) })],
+      ['a store without add on a service without platforms', (config) => (delete config.ios, delete config.android, (config.store = methodsOf(memory)))],
+      ['a store without add, with oneTimeChallenges off', (config) => ((config.store = methodsOf(memory)), (config.oneTimeChallenges = false))],
       ['lists from a split env var', (config) => ((config.ios.bundleId = [PACKAGE, '']), (config.debugTokens = ['', ` ${DEBUG_TOKEN} `]))],
       ['the longest issuer', (config) => (config.issuer = `https://${'x'.repeat(238)}/app-check`)],
       [
         'null for unset',
         (config) => {
-          for (const option of ['onEvent', 'now', 'issuer', 'debugTokens', 'enforce']) config[option] = null;
+          for (const option of ['onEvent', 'now', 'issuer', 'debugTokens', 'enforce', 'acceptDevelopmentTokens', 'exposeErrorDetails']) config[option] = null;
+          config.ios.allowDevelopment = null;
           for (const option of ['appRecognition', 'deviceIntegrity', 'playProtect']) config.android.playIntegrity[option] = null;
         },
       ],

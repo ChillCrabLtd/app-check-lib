@@ -72,6 +72,8 @@ export interface DeviceOptions {
   validationCategory?: number;
   /** Override when the leaf certificate becomes valid, to test expiry. */
   certificateNotBefore?: Date;
+  /** Mark the leaf certificate as a CA, which Apple never does. */
+  credentialIsCa?: boolean;
 }
 
 export interface FakeIosDevice {
@@ -161,7 +163,7 @@ export async function createFakeApple(): Promise<FakeApple> {
             publicKey: deviceKeys.publicKey,
             signingKey: intermediateKeys.privateKey,
             extensions: [
-              new x509.BasicConstraintsExtension(false, undefined, true),
+              new x509.BasicConstraintsExtension(options.credentialIsCa ?? false, undefined, true),
               new x509.Extension('1.2.840.113635.100.8.2', false, nonceExtension as Uint8Array<ArrayBuffer>),
             ],
           });

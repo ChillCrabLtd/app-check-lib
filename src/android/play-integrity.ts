@@ -111,7 +111,10 @@ export interface IntegrityVerdictPolicy {
   requestHash: string;
   /** Accepted app signing certificate digests (SHA-256). */
   certificateDigests: Uint8Array[];
-  /** Accepted app recognition verdicts. */
+  /**
+   * Accepted app recognition verdicts. `UNEVALUATED` is refused whatever this says: Play
+   * then checked nothing about the app, not even its signing certificate.
+   */
   appRecognition: AppRecognitionVerdict[];
   /** Any of these labels is enough. */
   deviceIntegrity: DeviceRecognitionLabel[];
@@ -554,19 +557,19 @@ export function evaluateIntegrityVerdict(verdict: IntegrityVerdict, policy: Inte
 
   const app = verdict.appIntegrity;
   const recognition = app?.appRecognitionVerdict ?? 'UNEVALUATED';
-  if (!policy.appRecognition.includes(recognition)) return `app recognition verdict ${recognition} is not accepted`;
-  if (recognition !== 'UNEVALUATED') {
-    if (app?.packageName !== packageName) return 'appIntegrity names another package';
-    const digests = (Array.isArray(app.certificateSha256Digest) ? app.certificateSha256Digest : []).flatMap((digest) => {
-      try {
-        return [base64Decode(String(digest))];
-      } catch {
-        return [];
-      }
-    });
-    if (!digests.some((digest) => policy.certificateDigests.some((accepted) => equalBytes(digest, accepted)))) {
-      return 'app signing certificate is not accepted';
+  if (recognition === 'UNEVALUATED' || !policy.appRecognition.includes(recognition)) {
+    return `app recognition verdict ${recognition} is not accepted`;
+  }
+  if (app?.packageName !== packageName) return 'appIntegrity names another package';
+  const digests = (Array.isArray(app.certificateSha256Digest) ? app.certificateSha256Digest : []).flatMap((digest) => {
+    try {
+      return [base64Decode(String(digest))];
+    } catch {
+      return [];
     }
+  });
+  if (!digests.some((digest) => policy.certificateDigests.some((accepted) => equalBytes(digest, accepted)))) {
+    return 'app signing certificate is not accepted';
   }
 
   const labels = deviceLabels(verdict);

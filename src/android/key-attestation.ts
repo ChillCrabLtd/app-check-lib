@@ -142,6 +142,11 @@ export async function verifyKeyAttestation(input: KeyAttestationInput): Promise<
   const last = path[path.length - 1];
   if (equalBytes(last.issuer, last.subject)) path.pop();
   if (path.length < 2) throw new AttestationError('certificate chain is too short');
+  // One copy of the root only: the CAs below it are each issued by another CA. (The leaf's
+  // subject is whatever the app chose, which may happen to equal its issuer's.)
+  if (path.slice(1).some((certificate) => equalBytes(certificate.issuer, certificate.subject))) {
+    throw new AttestationError('certificate chain has a self-issued certificate below the root');
+  }
 
   const top = path[path.length - 1];
   let anchored = false;
@@ -372,9 +377,10 @@ export function evaluateHardwareKey(
   const level = description.keyMintSecurityLevel;
   if (description.attestationSecurityLevel !== level) return 'attestation and key security levels differ';
   if (level === 'software') return 'key is not hardware-backed';
-  // StrongBox chains always say so; a TEE claiming StrongBox is caught here.
+  // StrongBox chains always say so; a TEE claiming StrongBox is caught here, and so is a
+  // claim that nothing backs because the caller left out `chainSecurityLevel`.
   const chain = policy.chainSecurityLevel;
-  if (level === 'strongbox' && 'chainSecurityLevel' in policy && chain !== 'strongbox') {
+  if (level === 'strongbox' && chain !== 'strongbox') {
     return 'StrongBox claim is not backed by the certificate chain';
   }
   if (level === 'trusted-environment' && chain !== undefined && chain !== 'trusted-environment') {
@@ -409,7 +415,7 @@ export interface KeyAttestationPolicy {
    * without this list anyone can build one that names your app: such devices are refused.
    */
   selfSignedBootKeys?: Uint8Array[];
-  /** `chainSecurityLevel` from `verifyKeyAttestation`; a StrongBox claim must be backed by it. */
+  /** `chainSecurityLevel` from `verifyKeyAttestation`; a StrongBox claim must be backed by it, so without it StrongBox keys fail. */
   chainSecurityLevel?: SecurityLevel;
 }
 

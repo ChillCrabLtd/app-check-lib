@@ -1,5 +1,6 @@
 // App Attest assertions: signatures by an attested key, made without contacting Apple.
 
+import { AppCheckError } from '../errors';
 import { concatBytes, equalBytes, utf8 } from '../util/bytes';
 import { decodeCbor } from '../util/cbor';
 import { importP256PublicKey, sha256, verifyEcdsa } from '../util/crypto';
@@ -17,10 +18,12 @@ export interface AssertionInput {
   /** The App ID (`<teamId>.<bundleId>`) the key was attested for. */
   appId: string;
   /**
-   * Counter from the last accepted assertion, 0 right after attestation.
-   * Omit to skip the replay check, when the caller has no state to compare against.
+   * Counter from the last accepted assertion, 0 right after attestation: the assertion's
+   * must be greater, which refuses replays. `null` skips that check, when the caller has
+   * no state to compare against and refuses replays some other way. Required, so the
+   * check is never skipped by leaving it out.
    */
-  previousCounter?: number;
+  previousCounter: number | null;
 }
 
 export interface AssertionResult {
@@ -31,6 +34,10 @@ export interface AssertionResult {
 
 /** Verifies an App Attest assertion against a previously attested key. No network, no Apple. */
 export async function verifyAssertion(input: AssertionInput): Promise<AssertionResult> {
+  const previous: unknown = input.previousCounter;
+  if (previous !== null && !(typeof previous === 'number' && Number.isSafeInteger(previous) && previous >= 0)) {
+    throw new AppCheckError('misconfigured', 'verifyAssertion needs previousCounter: the last accepted counter, or null to skip the replay check');
+  }
   let signature: Uint8Array;
   let authenticatorData: Uint8Array;
   try {
@@ -61,7 +68,7 @@ export async function verifyAssertion(input: AssertionInput): Promise<AssertionR
   if (!equalBytes(await sha256(utf8(input.appId)), parsed.rpIdHash)) {
     throw new AttestationError('assertion is for a different app');
   }
-  if (input.previousCounter !== undefined && parsed.counter <= input.previousCounter) {
+  if (input.previousCounter !== null && parsed.counter <= input.previousCounter) {
     throw new AttestationError('assertion counter did not increase (replayed assertion)');
   }
   return { counter: parsed.counter, extensions: parsed.extensions };

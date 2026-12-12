@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   MemoryStore,
   createAppCheck,
+  evaluateIntegrityVerdict,
   playIntegrityRequestHash,
   type AppCheck,
   type AppCheckConfig,
@@ -120,6 +121,35 @@ describe('Play Integrity request hash', () => {
       .digest('base64url');
     expect(await playIntegrityRequestHash('CHALLENGE', key.spki)).toBe(expected);
     expect(expected).toHaveLength(43); // within the 16 to 500 characters Play accepts as a nonce
+  });
+});
+
+describe('evaluateIntegrityVerdict', () => {
+  it('refuses unevaluated apps and checks the signing certificate whatever the policy lists', async () => {
+    const hash = await playIntegrityRequestHash('challenge', (await createDeviceKey()).spki);
+    const policy = {
+      packageNames: [PACKAGE],
+      requestHash: hash,
+      certificateDigests: [DIGEST],
+      appRecognition: ['PLAY_RECOGNIZED', 'UNRECOGNIZED_VERSION', 'UNEVALUATED'] as const,
+      deviceIntegrity: ['MEETS_DEVICE_INTEGRITY'] as const,
+      requireLicensed: false,
+      allowTestResponses: false,
+      nowMs: clock,
+      maxAgeMs: 300_000,
+      clockSkewMs: 60_000,
+    };
+    const evaluate = (value: IntegrityVerdict) =>
+      evaluateIntegrityVerdict(value, { ...policy, appRecognition: [...policy.appRecognition], deviceIntegrity: [...policy.deviceIntegrity] });
+    expect(evaluate(verdict(hash))).toBeUndefined();
+    // A repackaged app keeps its package name; only the signing certificate tells it apart.
+    expect(evaluate(verdict(hash, { appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' } }))).toMatch(/UNEVALUATED is not accepted/);
+    expect(evaluate(verdict(hash, { appIntegrity: undefined }))).toMatch(/UNEVALUATED is not accepted/);
+    const unrecognized = { ...verdict(hash).appIntegrity, appRecognitionVerdict: 'UNRECOGNIZED_VERSION' as const };
+    expect(evaluate(verdict(hash, { appIntegrity: unrecognized }))).toBeUndefined();
+    expect(evaluate(verdict(hash, { appIntegrity: { ...unrecognized, certificateSha256Digest: [base64UrlEncode(new Uint8Array(32))] } }))).toMatch(
+      /signing certificate/,
+    );
   });
 });
 

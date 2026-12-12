@@ -56,7 +56,7 @@ const appCheck = createAppCheck({
 });
 ```
 
-- `store`: `MemoryStore` for a single process; with several instances, implement `AppCheckStore` (`get`/`put`/`delete`, and `add` so a challenge or proof is used once even by concurrent requests) on Redis, SQL, etc.
+- `store`: `MemoryStore` for a single process; with several instances, implement `AppCheckStore` (`get`/`put`/`delete`, and an atomic `add` so a challenge or proof is used once even by concurrent requests) on Redis, SQL, etc.
 - `android.playIntegrity` needs exactly one way to decode tokens:
   - `responseKeys`: decoded locally, classic requests (the Android client's default). Get the keys from Play Console → App integrity → Response encryption.
   - `googleApi`: decoded by Google, classic and standard requests. Needs a service account in the linked Cloud project.

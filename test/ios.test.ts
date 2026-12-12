@@ -7,8 +7,10 @@ import {
   type AppCheckEvent,
   type AppCheckStore,
   type IosAttestationContext,
+  verifyAssertion,
 } from '../src/index';
-import { utf8 } from '../src/util/bytes';
+import { base64Decode, utf8 } from '../src/util/bytes';
+import { sha256 } from '../src/util/crypto';
 import { createFakeApple, type FakeApple } from './helpers';
 
 const SECRET = 'test-secret-test-secret-test-secret-0123';
@@ -227,6 +229,27 @@ describe('iOS App Attest flow', () => {
     ).rejects.toMatchObject({ code: 'attestation_rejected', message: expect.stringContaining('certificate chain') });
   });
 
+  it('rejects a credential certificate that is a CA', async () => {
+    const { appCheck } = setup();
+    const device = await apple.createDevice(APP_ID, { credentialIsCa: true });
+    const challenge = await challengeOf(appCheck);
+    await expect(
+      appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) }),
+    ).rejects.toMatchObject({ code: 'attestation_rejected', message: expect.stringContaining('credential certificate is a CA') });
+  });
+
+  it('turns away an attestation replayed against a new challenge before checking its chain', async () => {
+    const { appCheck } = setup();
+    const otherApple = await createFakeApple();
+    // Signed by an unknown CA, so the chain would fail too: the cheaper nonce check answers first.
+    const device = await otherApple.createDevice(APP_ID);
+    const attestation = await device.attest(await challengeOf(appCheck));
+    await expect(appCheck.attestIos({ keyId: device.keyId, challenge: await challengeOf(appCheck), attestation })).rejects.toMatchObject({
+      code: 'attestation_rejected',
+      message: expect.stringContaining('nonce does not match'),
+    });
+  });
+
   it('rejects an expired credential certificate', async () => {
     const { appCheck } = setup();
     const device = await apple.createDevice(APP_ID, { certificateNotBefore: new Date(Date.now() - 10 * 86_400_000) });
@@ -378,6 +401,44 @@ describe('iOS App Attest flow', () => {
     await expect(appCheck.assertIos({ keyId: device.keyId, challenge: next, assertion })).rejects.toMatchObject({
       code: 'assertion_rejected',
     });
+  });
+
+  it('counts a stored record without a counter from 0, and still refuses replays', async () => {
+    const { appCheck, store } = setup({ oneTimeChallenges: false });
+    const device = await apple.createDevice(APP_ID);
+    const challenge = await challengeOf(appCheck);
+    const { token } = await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+    const { deviceId } = await appCheck.verifyToken(token);
+    const { c: _counter, ...record } = JSON.parse((await store.get(deviceId))!);
+    await store.put(deviceId, JSON.stringify(record));
+
+    const next = await challengeOf(appCheck);
+    const assertion = await device.assert(next);
+    await expect(appCheck.assertIos({ keyId: device.keyId, challenge: next, assertion })).resolves.toBeDefined();
+    await expect(appCheck.assertIos({ keyId: device.keyId, challenge: next, assertion })).rejects.toMatchObject({
+      code: 'assertion_rejected',
+      message: expect.stringContaining('counter'),
+    });
+  });
+
+  it('makes verifyAssertion callers say how replays are refused', async () => {
+    const { appCheck, store } = setup();
+    const device = await apple.createDevice(APP_ID);
+    const challenge = await challengeOf(appCheck);
+    const { token } = await appCheck.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+    const { pk } = JSON.parse((await store.get((await appCheck.verifyToken(token)).deviceId))!);
+    const input = {
+      assertion: base64Decode(await device.assert('client data')),
+      clientDataHash: await sha256(utf8('client data')),
+      publicKey: base64Decode(pk),
+      appId: APP_ID,
+    };
+    for (const previousCounter of [undefined, -1, 1.5, '0']) {
+      await expect(verifyAssertion({ ...input, previousCounter } as never)).rejects.toMatchObject({ code: 'misconfigured' });
+    }
+    const { counter } = await verifyAssertion({ ...input, previousCounter: 0 });
+    await expect(verifyAssertion({ ...input, previousCounter: counter })).rejects.toThrow(/counter did not increase/);
+    await expect(verifyAssertion({ ...input, previousCounter: null })).resolves.toMatchObject({ counter });
   });
 
   it('reads the key record again before storing the counter', async () => {

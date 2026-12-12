@@ -87,19 +87,19 @@ export async function verifyAttestation(input: AttestationInput): Promise<Attest
     throw new AttestationError(`attestation object is malformed: ${(error as Error).message}`);
   }
 
-  // 1. The certificate chain leads to Apple's App Attest root. Apple signs with ECDSA only.
-  // (1.2.840.10045.4.3.x are the ecdsa-with-SHA-2 signature algorithms.)
+  // Apple signs with ECDSA only (1.2.840.10045.4.3.x are the ecdsa-with-SHA-2 signature algorithms).
   if (certificates.some((certificate) => certificate.keyAlgorithm !== 'EC' || !certificate.signatureAlgorithm.startsWith('1.2.840.10045.4.3.'))) {
     throw new AttestationError('certificate chain rejected: App Attest certificates use ECDSA');
   }
-  try {
-    await verifyCertificateChain(certificates, input.root, input.nowMs, input.clockSkewMs);
-  } catch (error) {
-    throw new AttestationError(`certificate chain rejected: ${(error as Error).message}`);
-  }
   const credentialCertificate = certificates[0];
+  // The credential certificate certifies the device key, never another certificate.
+  if (credentialCertificate.isCa) throw new AttestationError('certificate chain rejected: credential certificate is a CA');
 
-  // 2-4. The leaf certificate commits to SHA-256(authData || clientDataHash).
+  // Steps 2-5 come before step 1: they cost hashes, where the chain costs signature checks,
+  // so an attestation replayed against a new challenge is turned away cheaply. Every step
+  // must pass, so the order changes nothing else.
+
+  // 2-4. The credential certificate commits to SHA-256(authData || clientDataHash).
   const nonce = await sha256(concatBytes(authData, input.clientDataHash));
   if (!equalBytes(readNonceExtension(credentialCertificate), nonce)) {
     throw new AttestationError('nonce does not match: wrong challenge or tampered attestation');
@@ -112,6 +112,13 @@ export async function verifyAttestation(input: AttestationInput): Promise<Attest
   }
   if (!equalBytes(await sha256(publicKey), input.keyId)) {
     throw new AttestationError('key identifier does not match the attested key');
+  }
+
+  // 1. The certificate chain leads to Apple's App Attest root.
+  try {
+    await verifyCertificateChain(certificates, input.root, input.nowMs, input.clockSkewMs);
+  } catch (error) {
+    throw new AttestationError(`certificate chain rejected: ${(error as Error).message}`);
   }
 
   let parsed;
