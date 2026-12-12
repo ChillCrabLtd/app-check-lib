@@ -1,0 +1,40 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+  async function drawDiagrams(): Promise<void> {
+    const nodes = [...document.querySelectorAll<HTMLElement>('.sl-markdown-content .mermaid')];
+    if (nodes.length === 0) return;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    for (const node of nodes) {
+      node.removeAttribute('data-processed');
+      node.textContent = decodeURIComponent(node.dataset.source ?? '');
+    }
+    const { default: mermaid } = await import('mermaid');
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: dark ? 'dark' : 'neutral',
+      securityLevel: 'strict',
+    });
+    await mermaid.run({ nodes });
+  }
+
+  let queue = Promise.resolve();
+  const scheduleDraw = () => {
+    queue = queue.then(drawDiagrams, drawDiagrams);
+  };
+
+  scheduleDraw();
+
+  new MutationObserver((mutations) => {
+    if (mutations.some((m) => m.attributeName === 'data-theme')) {
+      scheduleDraw();
+    }
+  }).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+</script>

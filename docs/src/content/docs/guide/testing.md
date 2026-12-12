@@ -1,4 +1,7 @@
-# Development and testing
+---
+title: Development and testing
+description: Configure a separate development server, use debug tokens for simulators, emulators, and CI, and troubleshoot common failures.
+---
 
 Production checks are strict on purpose: builds run from Xcode, sideloaded APKs, simulators and emulators all fail them. Run a **separate development server** with relaxed settings, never relax production.
 
@@ -88,7 +91,7 @@ clock += 3601 * 1000; // the token has expired now
 
 ## Troubleshooting
 
-Turn on `exposeErrorDetails` on the development server, or log `event.reason` in `onEvent`: the reason names exactly which check failed. The [error codes](../reference/errors) page lists what each code means and what the client should do.
+Turn on `exposeErrorDetails` on the development server, or log `event.reason` in `onEvent`: the reason names exactly which check failed. The [error codes](/app-check-lib/reference/errors/) page lists what each code means and what the client should do.
 
 | Symptom | Likely cause |
 | --- | --- |

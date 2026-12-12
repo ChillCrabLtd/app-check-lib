@@ -1,4 +1,7 @@
-# Error codes
+---
+title: Error codes
+description: Reference of all AppCheckError codes, HTTP status codes, and expected client actions.
+---
 
 Every failure is an `AppCheckError` with a `code`, a fixed HTTP `status`, a generic `publicMessage` that is safe to send, and a specific `message` for your logs. `appCheck.errorResult(error)` turns any error into a response:
 

@@ -1,4 +1,9 @@
-# Backend
+---
+title: Backend
+description: Configure createAppCheck, implement a shared store, mount exchange routes, and check API requests in Express, Hono, node:http, or Cloudflare Workers.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 The backend has three jobs: create the service once, serve the **exchange routes** the app uses to get tokens, and **check every API request** before your handlers run.
 
@@ -53,7 +58,7 @@ secret: [process.env.APP_CHECK_SECRET_NEW!, process.env.APP_CHECK_SECRET_OLD!],
 
 ### iOS and Android sections
 
-Configure the platforms you ship. The details, and where each value comes from, are on the [iOS](./ios) and [Android](./android) pages.
+Configure the platforms you ship. The details, and where each value comes from, are on the [iOS](/app-check-lib/guide/ios/) and [Android](/app-check-lib/guide/android/) pages.
 
 | Option | Where it comes from |
 | --- | --- |
@@ -81,7 +86,7 @@ interface AppCheckStore {
 }
 ```
 
-::: warning `add` must be atomic
+:::caution[add must be atomic]
 With `ios` or `android` configured, the store **must** implement `add` (unless you turn `oneTimeChallenges` off). It is what guarantees that a challenge is used once even when two requests carrying it arrive at the same moment on two servers. Implement it with a single atomic operation, like Redis `SET key value NX EX ttl` or SQL `INSERT … ON CONFLICT`, never as a `get` followed by a `put`.
 :::
 
@@ -142,24 +147,25 @@ The app talks to seven routes, all `POST` with a JSON body. You do not route the
 | `ios/attest`, `ios/assert` | App Attest: register a key, then refresh tokens |
 | `android/play-integrity` or `android/key-attestation` | Register an Android key (one flow, as configured) |
 | `android/assert` | Refresh an Android token |
-| `debug` | Development builds that cannot attest ([debug tokens](./testing#debug-tokens)) |
+| `debug` | Development builds that cannot attest ([debug tokens](/app-check-lib/guide/testing/#debug-tokens)) |
 
 Two ways to serve them:
 
-::: code-group
-
-```ts [Any framework: handle]
-// route: the part after your prefix, e.g. "ios/attest"; body: the parsed JSON object
-const result = await appCheck.handle(route, body);
-// result: { status, headers, body } — send it as JSON
-```
-
-```ts [Request / Response: fetch]
-// Standard Request in, standard Response out (Hono, Workers, Bun, Deno, Next.js route handlers…)
-const response = await appCheck.fetch(request, { basePath: '/app-check' });
-```
-
-:::
+<Tabs>
+  <TabItem label="Any framework: handle">
+    ```ts
+    // route: the part after your prefix, e.g. "ios/attest"; body: the parsed JSON object
+    const result = await appCheck.handle(route, body);
+    // result: { status, headers, body } — send it as JSON
+    ```
+  </TabItem>
+  <TabItem label="Request / Response: fetch">
+    ```ts
+    // Standard Request in, standard Response out (Hono, Workers, Bun, Deno, Next.js route handlers…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
+</Tabs>
 
 `fetch` also answers `405` for other methods, `404` for unknown routes, and refuses bodies over 64 KiB. With `handle`, limit the body size yourself (64 KiB is plenty) and answer non-`POST` requests with `405`.
 
@@ -174,27 +180,28 @@ Every protected request carries two headers, added by the client:
 
 Check them in a middleware, **before** anything reads or parses the body.
 
-::: code-group
+<Tabs>
+  <TabItem label="check (node-style)">
+    ```ts
+    const result = await appCheck.check({
+      token: header('x-app-check'),
+      proof: header('x-app-check-proof'),
+      host: header('host'), // not needed with proofHosts
+      method: request.method,
+      path: pathAndQuery, // exactly as requested, e.g. /api/orders?page=2
+      authorization: header('authorization'), // signed too: null when absent
+      body: () => readBody(request), // bytes, null, a function, or 'unchecked'
+    });
+    ```
+  </TabItem>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // reads a clone of the body
+    ```
+  </TabItem>
+</Tabs>
 
-```ts [check (node-style)]
-const result = await appCheck.check({
-  token: header('x-app-check'),
-  proof: header('x-app-check-proof'),
-  host: header('host'), // not needed with proofHosts
-  method: request.method,
-  path: pathAndQuery, // exactly as requested, e.g. /api/orders?page=2
-  authorization: header('authorization'), // signed too: null when absent
-  body: () => readBody(request), // bytes, null, a function, or 'unchecked'
-});
-```
-
-```ts [checkRequest (Request)]
-const result = await appCheck.checkRequest(request); // reads a clone of the body
-```
-
-:::
-
-When the check fails, it **throws** an `AppCheckError` (unless you are in [log-only mode](./production#roll-out-in-log-only-mode)). Turn it into a response with `appCheck.errorResult(error)`, which gives `{ status, headers, body }` with a 401 and a code such as `token_expired` or `proof_invalid`. Clients use the code to refresh and retry.
+When the check fails, it **throws** an `AppCheckError` (unless you are in [log-only mode](/app-check-lib/guide/production/#roll-out-in-log-only-mode)). Turn it into a response with `appCheck.errorResult(error)`, which gives `{ status, headers, body }` with a 401 and a code such as `token_expired` or `proof_invalid`. Clients use the code to refresh and retry.
 
 When it passes, `result.caller` tells you who is calling:
 
@@ -240,66 +247,68 @@ The proof must then be signed for one of them, whatever `Host` says. Set it in p
 
 ## Framework recipes
 
-::: code-group
+<Tabs>
+  <TabItem label="Express">
+    ```ts
+    import express from 'express';
 
-```ts [Express]
-import express from 'express';
+    const app = express();
 
-const app = express();
-
-// Exchanges: parsed JSON, small bodies only.
-app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
-  if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
-  const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
-  res.status(status).set(headers).json(body);
-});
-
-// API: the raw bytes, which the proof signs. Handlers parse req.body themselves.
-app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
-  try {
-    const result = await appCheck.check({
-      token: req.get('x-app-check'),
-      proof: req.get('x-app-check-proof'),
-      host: req.get('host'),
-      method: req.method,
-      path: req.originalUrl,
-      authorization: req.get('authorization'),
-      body: Buffer.isBuffer(req.body) ? req.body : null,
+    // Exchanges: parsed JSON, small bodies only.
+    app.use('/app-check', express.json({ limit: '64kb' }), async (req, res) => {
+      if (req.method !== 'POST') return res.status(405).set('allow', 'POST').end();
+      const { status, headers, body } = await appCheck.handle(req.path, req.body ?? {});
+      res.status(status).set(headers).json(body);
     });
-    res.locals.caller = result.verified ? result.caller : null;
-    next();
-  } catch (error) {
-    const { status, headers, body } = appCheck.errorResult(error);
-    res.status(status).set(headers).json(body);
-  }
-});
-```
 
-```ts [Hono (Node, Bun, Workers)]
-import { Hono } from 'hono';
+    // API: the raw bytes, which the proof signs. Handlers parse req.body themselves.
+    app.use('/api', express.raw({ type: () => true, limit: '1mb' }), async (req, res, next) => {
+      try {
+        const result = await appCheck.check({
+          token: req.get('x-app-check'),
+          proof: req.get('x-app-check-proof'),
+          host: req.get('host'),
+          method: req.method,
+          path: req.originalUrl,
+          authorization: req.get('authorization'),
+          body: Buffer.isBuffer(req.body) ? req.body : null,
+        });
+        res.locals.caller = result.verified ? result.caller : null;
+        next();
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        res.status(status).set(headers).json(body);
+      }
+    });
+    ```
+  </TabItem>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
 
-const app = new Hono();
+    const app = new Hono();
 
-app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
 
-app.use('/api/*', async (c, next) => {
-  try {
-    const result = await appCheck.checkRequest(c.req.raw); // before anything reads the body
-    c.set('caller', result.verified ? result.caller : null);
-  } catch (error) {
-    const { status, headers, body } = appCheck.errorResult(error);
-    return c.json(body, status as 401, headers);
-  }
-  await next();
-});
-```
-
-```ts [node:http]
-// See examples/backend/app.ts for the complete file:
-// handle() for /app-check/*, check() with a lazy body reader for /api/*.
-```
-
-:::
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // before anything reads the body
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
+  <TabItem label="node:http">
+    ```ts
+    // See examples/backend/app.ts for the complete file:
+    // handle() for /app-check/*, check() with a lazy body reader for /api/*.
+    ```
+  </TabItem>
+</Tabs>
 
 Complete, runnable versions:
 

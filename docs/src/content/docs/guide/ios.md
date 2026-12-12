@@ -1,4 +1,7 @@
-# iOS app
+---
+title: iOS app
+description: Enable Apple App Attest and integrate the Swift reference client into your iOS app.
+---
 
 On iOS the library uses **App Attest**. The repository ships a reference client, [`AppCheckClient.swift`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/ios/AppCheckClient.swift): one file, iOS 15+, nothing outside the SDK. Copy it into your app.
 
@@ -75,7 +78,7 @@ flowchart TD
 
 ## Simulator and CI
 
-The Simulator cannot use App Attest. Give debug builds a [debug token](./testing#debug-tokens):
+The Simulator cannot use App Attest. Give debug builds a [debug token](/app-check-lib/guide/testing/#debug-tokens):
 
 ```swift
 #if DEBUG
@@ -102,4 +105,4 @@ Tokens from development keys are refused by servers without `allowDevelopment`, 
 
 ## Rolling out
 
-Apple recommends introducing App Attest gradually, because a large burst of new keys can be throttled. Start in [log-only mode](./production#roll-out-in-log-only-mode): users get keys over a few days while nothing is blocked yet.
+Apple recommends introducing App Attest gradually, because a large burst of new keys can be throttled. Start in [log-only mode](/app-check-lib/guide/production/#roll-out-in-log-only-mode): users get keys over a few days while nothing is blocked yet.

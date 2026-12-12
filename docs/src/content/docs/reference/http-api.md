@@ -1,4 +1,7 @@
-# HTTP protocol
+---
+title: HTTP protocol
+description: Wire format for exchange routes, token responses, and request proof signatures when implementing a client in another language or framework.
+---
 
 What the reference clients send, for writing a client in another language or framework (Flutter, React Native, Kotlin Multiplatform…). The device-side work, generating keys and talking to App Attest or Play Integrity, has to be done natively. Everything else is plain HTTPS and JSON.
 
@@ -8,7 +11,7 @@ The reference clients are the executable version of this page: [Swift](https://g
 
 - Every exchange route is `POST <base>/<route>` with a JSON object body, where `<base>` is where your backend mounts them (e.g. `https://api.example.com/app-check`).
 - Binary values are **base64** (standard or URL-safe, padding optional).
-- Success is `200` with a JSON body. Failure is a 4xx or 5xx with `{ "error": { "code": "…", "message": "…" } }`: see [error codes](./errors).
+- Success is `200` with a JSON body. Failure is a 4xx or 5xx with `{ "error": { "code": "…", "message": "…" } }`: see [error codes](/app-check-lib/reference/errors/).
 - A challenge is **opaque**: use the string exactly as received. Where something is "signed over the challenge", that means its UTF-8 bytes.
 
 ## Token responses

@@ -1,4 +1,9 @@
-# Skill for AI agents
+---
+title: Skill for AI agents
+description: Install the repository's agent skill so AI coding agents integrate @chillcrab/app-check accurately without guessing the API.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 The repository includes an **agent skill**: instructions that teach an AI coding agent (Claude Code, and other agents that read skills or `AGENTS.md`) how to integrate this library correctly, in your codebase, without guessing the API.
 
@@ -25,23 +30,24 @@ skills/chillcrab-app-check/
 
 The skill lives in the GitHub repository, not in the npm package, so installing the library stays light. Download it once into your project:
 
-::: code-group
-
-```bash [Claude Code (project)]
-git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
-mkdir -p .claude/skills
-cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
-rm -rf /tmp/app-check-lib
-```
-
-```bash [Claude Code (all projects)]
-git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
-mkdir -p ~/.claude/skills
-cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
-rm -rf /tmp/app-check-lib
-```
-
-:::
+<Tabs>
+  <TabItem label="Claude Code (project)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p .claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check .claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+  <TabItem label="Claude Code (all projects)">
+    ```bash
+    git clone --depth 1 https://github.com/ChillCrabLtd/app-check-lib.git /tmp/app-check-lib
+    mkdir -p ~/.claude/skills
+    cp -R /tmp/app-check-lib/skills/chillcrab-app-check ~/.claude/skills/
+    rm -rf /tmp/app-check-lib
+    ```
+  </TabItem>
+</Tabs>
 
 This takes the skill from `main`, written for the latest release. To match an older library version, add `--branch v<version>` to `git clone` (for example `--branch v1.2.0`).
 
@@ -68,7 +74,7 @@ Ask in your own words; the skill is picked up from what you ask:
 - "Requests fail with `proof_invalid` behind Cloudflare, why?"
 - "Our Android app is also on Huawei AppGallery. Which attestation should we use?"
 
-Review what the agent changes like any other change, in particular the production configuration: the [production checklist](./production#production-checklist) applies whoever wrote the code.
+Review what the agent changes like any other change, in particular the production configuration: the [production checklist](/app-check-lib/guide/production/#production-checklist) applies whoever wrote the code.
 
 ## Read the skill
 

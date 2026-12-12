@@ -1,0 +1,34 @@
+/* Dark mode colors (emerald/mint palette matching the logo). */
+:root {
+  --sl-color-accent-low: #092e22;
+  --sl-color-accent: #069669;
+  --sl-color-accent-high: #6de4b4;
+}
+
+/* Light mode colors (WCAG AA+ contrast on white). */
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d9f8ec;
+  --sl-color-accent: #057a55;
+  --sl-color-accent-high: #044d37;
+}
+
+/* Diagrams: centred, scrollable on narrow screens, hidden source until drawn. */
+.sl-markdown-content .mermaid {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.sl-markdown-content .mermaid:not([data-processed]) {
+  color: transparent;
+  min-height: 120px;
+}
+
+.sl-markdown-content .mermaid svg {
+  margin-inline: auto;
+}
+
+/* Comparison tables read better with the first column kept on one line. */
+.sl-markdown-content table td:first-child {
+  white-space: nowrap;
+}

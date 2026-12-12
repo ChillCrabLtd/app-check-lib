@@ -4,15 +4,20 @@
   "type": "module",
   "description": "Documentation site of @chillcrab/app-check, published to GitHub Pages.",
   "scripts": {
-    "dev": "vitepress dev",
-    "build": "vitepress build",
-    "preview": "vitepress preview"
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
   },
   "engines": {
     "node": ">=26.14.0"
   },
+  "dependencies": {
+    "@astrojs/markdown-satteri": "^0.5.0",
+    "@astrojs/starlight": "^0.43.3",
+    "astro": "^7.5.1",
+    "mermaid": "^12.4.1"
+  },
   "devDependencies": {
-    "mermaid": "^12.4.1",
-    "vitepress": "^1.6.4"
+    "starlight-links-validator": "^0.27.2"
   }
 }

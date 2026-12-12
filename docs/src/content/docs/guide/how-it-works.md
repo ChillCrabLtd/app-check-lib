@@ -1,4 +1,7 @@
-# How it works
+---
+title: How it works
+description: How Apple App Attest, Google Play Integrity, and Android key attestation prove requests come from your genuine mobile app on a real device.
+---
 
 This page explains, without assuming any security background, how your backend can tell your real app apart from everything else that calls it. It covers the three technologies the library is built on, Apple App Attest, Google Play Integrity and Android key attestation, and how the library turns them into a check on every API request.
 
@@ -26,7 +29,7 @@ It can create a cryptographic key whose private half never leaves the chip. Apps
 
 The second ingredient is a trusted third party, Apple or Google, that has checked the chip and the app and is willing to say so in a signed statement. That signed statement is an **attestation**.
 
-::: tip An analogy
+:::tip[An analogy]
 Think of a notary. The phone's chip is a person with a fingerprint that cannot be faked (the key). Apple or Google is the notary who checks that person's ID once and stamps a document: "this fingerprint belongs to the real app X on a genuine device". From then on, a fresh fingerprint on each letter (a signature on each request) is enough to know who wrote it.
 :::
 
@@ -62,7 +65,7 @@ sequenceDiagram
 
 Apple keeps two environments. Builds run from Xcode attest in the **development** environment, while App Store, TestFlight and ad hoc builds attest in **production**. The library refuses development keys unless you allow them (`ios.allowDevelopment`).
 
-::: info What App Attest cannot do
+:::note[What App Attest cannot do]
 It proves which app and which device. It does not prove that the app is running untouched at this moment: on a jailbroken device, an attacker can still drive your genuine app (for example with a hooking tool) and make it sign what they want. Rate limits per device and checks in your business logic remain necessary.
 :::
 
@@ -103,7 +106,7 @@ The library binds the verdict to **both** the server's challenge and the app's d
 
 **Quota.** Each verdict costs one request from the app's daily Play Integrity quota (10,000 by default). That is why the device attests once and then refreshes tokens with its key, for free.
 
-::: warning Turn on `hardwareKey`
+:::caution[Turn on hardwareKey]
 Play Integrity vouches for the app and the device, but not for where the app's key is stored. With `playIntegrity.hardwareKey`, the app also sends the key's hardware certificate (see the next section), so the server knows the key cannot be copied off the device. It is recommended for production.
 :::
 
@@ -130,7 +133,7 @@ The leaf certificate carries a **key description**, written by the secure hardwa
 
 The server checks the chain up to Google's published root certificates. It works offline and has no quota. It also works on devices without Google Play, which is why it is the right choice for apps distributed outside the Play Store.
 
-::: warning Leaked keyboxes
+:::caution[Leaked keyboxes]
 Older devices got their attestation key at the factory ("keybox"), and some of those keys have leaked. Until Google revokes a leaked key, its holder can forge attestations. The library checks Google's revocation list. For the strongest guarantee, `requireRemoteProvisioning` only accepts keys issued through Remote Key Provisioning, which Google issues for a short time and can revoke per device. Older devices without it are then refused.
 :::
 

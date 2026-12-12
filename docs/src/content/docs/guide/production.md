@@ -1,4 +1,7 @@
-# Going to production
+---
+title: Going to production
+description: Roll out app attestation safely in log-only mode, verify the production checklist, and monitor key signals.
+---
 
 Turning on app attestation in front of an existing API is a rollout, not a switch: old app versions without the client, devices that cannot attest and configuration mistakes all show up only with real traffic. The library has a **log-only mode** for exactly this.
 

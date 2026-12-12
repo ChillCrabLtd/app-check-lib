@@ -1,4 +1,7 @@
-# Android app
+---
+title: Android app
+description: Choose between Google Play Integrity and Android key attestation, configure your server, and integrate the Kotlin reference client.
+---
 
 Android attests in **one** of two ways, chosen on the server. The reference client, [`AppCheckClient.kt`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/android/AppCheckClient.kt) with [`PlayIntegrity.kt`](https://github.com/ChillCrabLtd/app-check-lib/blob/main/examples/android/PlayIntegrity.kt), supports both (minSdk 24).
 
@@ -76,7 +79,7 @@ android: {
 | `reattestAfterSeconds` | 30 days | How long a key refreshes tokens before a new verdict; each verdict costs quota |
 | `checkVerdict` | unset | Extra policy, e.g. on `appAccessRiskVerdict` |
 
-::: tip Why `hardwareKey`
+:::tip[Why hardwareKey]
 Play Integrity proves the app and the device at the moment of the verdict. It says nothing about where the app keeps its key. With `hardwareKey`, the app also sends the key's certificate chain from the secure hardware, which proves the key cannot be copied off the device and that the device reports the same app and a locked bootloader.
 :::
 
@@ -166,7 +169,7 @@ On a 401 whose error code starts with `token_`, or is `proof_invalid`, call `app
 
 ## Emulators
 
-Emulators cannot pass either flow. Give debug builds a [debug token](./testing#debug-tokens):
+Emulators cannot pass either flow. Give debug builds a [debug token](/app-check-lib/guide/testing/#debug-tokens):
 
 ```kotlin
 val debugToken = if (BuildConfig.DEBUG) BuildConfig.APP_CHECK_DEBUG_TOKEN.ifEmpty { null } else null

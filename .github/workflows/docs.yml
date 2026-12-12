@@ -1,6 +1,6 @@
 name: Docs
 
-# Builds the documentation site (docs/, VitePress) and publishes it to GitHub Pages:
+# Builds the documentation site (docs/, Astro Starlight) and publishes it to GitHub Pages:
 # https://chillcrabltd.github.io/app-check-lib/
 # One-time setup: repository Settings → Pages → Build and deployment → Source: GitHub Actions.
 
@@ -40,7 +40,7 @@ jobs:
         working-directory: docs
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/.vitepress/dist
+          path: docs/dist
 
   deploy:
     needs: build

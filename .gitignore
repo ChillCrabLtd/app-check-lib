@@ -5,8 +5,8 @@ coverage/
 *.log
 
 # Documentation site build (docs/)
-docs/.vitepress/dist/
-docs/.vitepress/cache/
+docs/dist/
+docs/.astro/
 
 # Secrets
 .env
