@@ -23,6 +23,7 @@ npm run typecheck && npm test && npm run build && node scripts/smoke.mjs
 - Do not change `app-check-proof:v1`, `app-check:play-integrity:v1`, `app-check:challenge:v1:` or the token issuer `'app-check'`: clients and issued tokens depend on them.
 - Proof message: `createProofMessage` and `proofAuthorizationDigest` in `src/proof.ts` and the Swift and Kotlin clients. The test vector in `test/proof.test.ts` is repeated in the clients' comments.
 - Stored key records (`IosKeyRecord`, `AndroidKeyRecord`): old records must keep working or get `reattestation_required`.
+- Documentation: `docs/` (VitePress site on GitHub Pages, own `package.json`, built by `docs.yml`, not by CI) and the agent skill in `skills/chillcrab-app-check/` describe the API, options, routes, error codes and client usage. After changing any of those, update both, and run `npm install && npm run build` in `docs/` (dead links fail the build).
 - Package name `@chillcrab/app-check` also appears in `tsconfig.json`, `vitest.config.ts`, `examples/backend`, `examples/cloudflare` and `ci.yml`.
 
 ## Tests

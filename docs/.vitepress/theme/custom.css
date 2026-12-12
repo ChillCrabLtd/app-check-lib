@@ -1,0 +1,30 @@
+:root {
+  --vp-c-brand-1: #e0532f;
+  --vp-c-brand-2: #c94424;
+  --vp-c-brand-3: #b33a1d;
+  --vp-c-brand-soft: rgba(224, 83, 47, 0.14);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #e0532f 20%, #f0a23b);
+}
+
+.dark {
+  --vp-c-brand-1: #f2805f;
+  --vp-c-brand-2: #e0532f;
+  --vp-c-brand-3: #c94424;
+}
+
+/* Diagrams: centred, scrollable on narrow screens, hidden source until drawn. */
+.vp-doc .mermaid {
+  margin: 24px 0;
+  overflow-x: auto;
+  text-align: center;
+}
+.vp-doc .mermaid:not([data-processed]) {
+  color: transparent;
+  min-height: 120px;
+}
+
+/* Comparison tables read better with the first column kept on one line. */
+.vp-doc table td:first-child {
+  white-space: nowrap;
+}

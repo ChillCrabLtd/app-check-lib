@@ -7,6 +7,10 @@ A Node.js (TypeScript) library that verifies requests come from your genuine app
 
 The device attests once, the server issues a short-lived token, and every API request carries that token plus a signature from the device key. Verifying a token needs no storage and no network calls. No runtime dependencies; runs on Node.js ≥ 26.14.0 or Cloudflare Workers.
 
+## Documentation
+
+**https://chillcrabltd.github.io/app-check-lib/**: how App Attest, Play Integrity and key attestation work, a step-by-step integration guide, the HTTP protocol, error codes, and a [skill for AI coding agents](skills/chillcrab-app-check/SKILL.md).
+
 ## Install
 
 ```bash

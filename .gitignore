@@ -4,6 +4,10 @@ coverage/
 *.tgz
 *.log
 
+# Documentation site build (docs/)
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
 # Secrets
 .env
 .env.*
