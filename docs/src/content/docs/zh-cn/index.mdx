@@ -21,36 +21,43 @@ hero:
       variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid } from '@astrojs/starlight/components';
+import FeatureCard from '../../../components/FeatureCard.astro';
 
 <CardGrid>
-  <LinkCard
-    title="🍎 iOS App Attest"
+  <FeatureCard
+    icon="apple"
+    title="iOS App Attest"
     description="由安全隔区（Secure Enclave）证明请求来自你的正版应用，由你的开发团队签名，且运行在真正的 Apple 设备上。"
     href="/app-check-lib/zh-cn/guide/ios/"
   />
-  <LinkCard
-    title="🤖 Play Integrity 或密钥认证"
+  <FeatureCard
+    icon="mobile-android"
+    title="Play Integrity 或密钥认证"
     description="由 Google Play 为应用和设备背书，或在无 Google Play 环境下由设备自身的安全硬件直接证明。"
     href="/app-check-lib/zh-cn/guide/android/"
   />
-  <LinkCard
-    title="⚡ 每次请求开销极低"
+  <FeatureCard
+    icon="rocket"
+    title="每次请求开销极低"
     description="设备只需认证一次。之后每次请求仅需一次令牌校验和一次签名校验，无需查询存储，也无需发起网络请求。"
     href="/app-check-lib/zh-cn/guide/backend/"
   />
-  <LinkCard
-    title="🔏 无法复制盗用的令牌"
+  <FeatureCard
+    icon="padlock"
+    title="无法复制盗用的令牌"
     description="每次请求都由永不离开设备硬件的密钥签名，因此即便令牌被提取出设备也毫无用处。"
     href="/app-check-lib/zh-cn/guide/how-it-works/#第-3-步每个-api-请求都经过签名"
   />
-  <LinkCard
-    title="🧩 任意框架，任意运行时"
+  <FeatureCard
+    icon="puzzle"
+    title="任意框架，任意运行时"
     description="支持 Node.js 26 或 Cloudflare Workers，兼容 node:http、Express、Hono 等任意框架，零运行时依赖。"
     href="/app-check-lib/zh-cn/guide/backend/#挂载交换路由"
   />
-  <LinkCard
-    title="🧭 安全平滑上线"
+  <FeatureCard
+    icon="approve-check-circle"
+    title="安全平滑上线"
     description="先以仅记录模式启动，观察各应用版本的通过情况后再开启强制拦截。每次判定都会上报至你的日志。"
     href="/app-check-lib/zh-cn/guide/production/"
   />

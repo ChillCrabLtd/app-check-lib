@@ -21,36 +21,43 @@ hero:
       variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid } from '@astrojs/starlight/components';
+import FeatureCard from '../../../components/FeatureCard.astro';
 
 <CardGrid>
-  <LinkCard
-    title="🍎 iOS App Attest"
+  <FeatureCard
+    icon="apple"
+    title="iOS App Attest"
     description="Secure Enclaveにより、リクエストが正規のAppleデバイス上であなたのチームによって署名されたアプリから送信されていることを証明します。"
     href="/app-check-lib/ja/guide/ios/"
   />
-  <LinkCard
-    title="🤖 Play Integrityまたはキーアテステーション"
+  <FeatureCard
+    icon="mobile-android"
+    title="Play Integrityまたはキーアテステーション"
     description="Google Playがアプリとデバイスを保証するか、Google Playなしでデバイス自身のセキュアハードウェアが保証します。"
     href="/app-check-lib/ja/guide/android/"
   />
-  <LinkCard
-    title="⚡ リクエストごとの検証が低コスト"
+  <FeatureCard
+    icon="rocket"
+    title="リクエストごとの検証が低コスト"
     description="デバイスのアテステーションは1回だけです。その後は各リクエストにつきトークン検証1回と署名検証1回のみで、ストレージ参照もネットワーク通信も不要です。"
     href="/app-check-lib/ja/guide/backend/"
   />
-  <LinkCard
-    title="🔏 コピーできないトークン"
+  <FeatureCard
+    icon="padlock"
+    title="コピーできないトークン"
     description="各リクエストはデバイスのハードウェア外に出ない鍵で署名されるため、デバイスから抜き出されたトークンは悪用できません。"
     href="/app-check-lib/ja/guide/how-it-works/#ステップ3すべてのapiリクエストに署名する"
   />
-  <LinkCard
-    title="🧩 あらゆるフレームワーク・ランタイムに対応"
+  <FeatureCard
+    icon="puzzle"
+    title="あらゆるフレームワーク・ランタイムに対応"
     description="Node.js 26またはCloudflare Workersで動作。node:http、Express、Honoなど何でも使えます。ランタイム依存パッケージはありません。"
     href="/app-check-lib/ja/guide/backend/#交換ルートをマウントする"
   />
-  <LinkCard
-    title="🧭 安全なロールアウト"
+  <FeatureCard
+    icon="approve-check-circle"
+    title="安全なロールアウト"
     description="まずログオンリーモードで開始し、どのアプリバージョンが通過するかを確認してから強制適用できます。すべての判定結果がログに通知されます。"
     href="/app-check-lib/ja/guide/production/"
   />

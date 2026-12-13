@@ -21,36 +21,43 @@ hero:
       variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid } from '@astrojs/starlight/components';
+import FeatureCard from '../../../components/FeatureCard.astro';
 
 <CardGrid>
-  <LinkCard
-    title="🍎 iOS App Attest"
+  <FeatureCard
+    icon="apple"
+    title="iOS App Attest"
     description="La Secure Enclave prouve que les requêtes proviennent de votre application, signée par votre équipe, sur un véritable appareil Apple."
     href="/app-check-lib/fr/guide/ios/"
   />
-  <LinkCard
-    title="🤖 Play Integrity ou attestation de clé"
+  <FeatureCard
+    icon="mobile-android"
+    title="Play Integrity ou attestation de clé"
     description="Google Play se porte garant de l'application et de l'appareil, ou le matériel sécurisé de l'appareil le fait directement, sans Google Play."
     href="/app-check-lib/fr/guide/android/"
   />
-  <LinkCard
-    title="⚡ Peu coûteux à chaque requête"
+  <FeatureCard
+    icon="rocket"
+    title="Peu coûteux à chaque requête"
     description="L'appareil s'atteste une seule fois. Ensuite, chaque requête ne coûte qu'une vérification de jeton et une vérification de signature, sans stockage ni appel réseau."
     href="/app-check-lib/fr/guide/backend/"
   />
-  <LinkCard
-    title="🔏 Des jetons impossibles à copier"
+  <FeatureCard
+    icon="padlock"
+    title="Des jetons impossibles à copier"
     description="Chaque requête est signée par une clé qui ne quitte jamais le matériel de l'appareil : un jeton extrait de l'appareil est donc inutilisable."
     href="/app-check-lib/fr/guide/how-it-works/#étape-3--chaque-requête-api-est-signée"
   />
-  <LinkCard
-    title="🧩 Tout framework, tout runtime"
+  <FeatureCard
+    icon="puzzle"
+    title="Tout framework, tout runtime"
     description="Node.js 26 ou Cloudflare Workers. node:http, Express, Hono ou n'importe quel autre framework. Aucune dépendance d'exécution."
     href="/app-check-lib/fr/guide/backend/#monter-les-routes-déchange"
   />
-  <LinkCard
-    title="🧭 Déploiement sans risque"
+  <FeatureCard
+    icon="approve-check-circle"
+    title="Déploiement sans risque"
     description="Commencez en mode journalisation seule, observez quelles versions de l'application passent, puis activez l'application stricte. Chaque décision est remontée dans vos journaux."
     href="/app-check-lib/fr/guide/production/"
   />

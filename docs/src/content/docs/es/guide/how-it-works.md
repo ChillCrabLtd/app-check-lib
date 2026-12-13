@@ -195,15 +195,15 @@ stateDiagram-v2
 
 | Amenaza | ¿Detenida? | Cómo |
 | --- | --- | --- |
-| Scripts y bots llamando directamente a tu API | ✅ | Sin atestación, no hay token |
-| Una app modificada o reempaquetada | ✅ | Su identidad de firma no es la tuya |
-| Emuladores, simuladores, granjas de bots en dispositivos virtuales | ✅ | No pueden atestarse (usa tokens de depuración para tus pruebas) |
-| Reutilizar una atestación o una renovación | ✅ | Los desafíos van firmados, caducan y son de un solo uso |
-| Un token copiado fuera del dispositivo | ✅ | Las solicitudes deben firmarse con la clave de hardware |
-| Una solicitud capturada reenviada o alterada | ✅ | Firma sobre toda la solicitud; `oneTimeProofs` contra reenvíos exactos |
-| Tu app genuina controlada por una herramienta de hooking en un dispositivo con jailbreak o root | ⚠️ Parcialmente | La atestación demuestra app y dispositivo, no integridad en tiempo de ejecución. Limita por `caller.deviceId` y valida las reglas de negocio |
-| Un dispositivo Android con un keybox filtrado aún no revocado | ⚠️ Parcialmente | Lista de revocación; `requireRemoteProvisioning` o `MEETS_STRONG_INTEGRITY` cierran esta brecha |
-| Play Integrity sin `hardwareKey`, con clave extraída tras un veredicto válido | ⚠️ | Activa `hardwareKey` |
+| Scripts y bots llamando directamente a tu API | Sí | Sin atestación, no hay token |
+| Una app modificada o reempaquetada | Sí | Su identidad de firma no es la tuya |
+| Emuladores, simuladores, granjas de bots en dispositivos virtuales | Sí | No pueden atestarse (usa tokens de depuración para tus pruebas) |
+| Reutilizar una atestación o una renovación | Sí | Los desafíos van firmados, caducan y son de un solo uso |
+| Un token copiado fuera del dispositivo | Sí | Las solicitudes deben firmarse con la clave de hardware |
+| Una solicitud capturada reenviada o alterada | Sí | Firma sobre toda la solicitud; `oneTimeProofs` contra reenvíos exactos |
+| Tu app genuina controlada por una herramienta de hooking en un dispositivo con jailbreak o root | Parcialmente | La atestación demuestra app y dispositivo, no integridad en tiempo de ejecución. Limita por `caller.deviceId` y valida las reglas de negocio |
+| Un dispositivo Android con un keybox filtrado aún no revocado | Parcialmente | Lista de revocación; `requireRemoteProvisioning` o `MEETS_STRONG_INTEGRITY` cierran esta brecha |
+| Play Integrity sin `hardwareKey`, con clave extraída tras un veredicto válido | No | Activa `hardwareKey` |
 
 La atestación de apps eleva enormemente el costo del abuso. No sustituye la autenticación, la autorización ni los límites de tasa: mantenlos y utiliza `caller.deviceId` como una señal adicional.
 

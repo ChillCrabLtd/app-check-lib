@@ -152,17 +152,17 @@ Hãy định kỳ xóa các dòng đã hết hạn (ví dụ D1 thực hiện vi
 Có hai cách để phục vụ các route này:
 
 <Tabs>
+  <TabItem label="Request / Response: fetch">
+    ```ts
+    // Đầu vào là Request chuẩn, đầu ra là Response chuẩn (Hono, Workers, Bun, Deno, Next.js route handlers…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
   <TabItem label="Mọi framework: handle">
     ```ts
     // route: phần sau tiền tố của bạn, ví dụ "ios/attest"; body: đối tượng JSON đã parse
     const result = await appCheck.handle(route, body);
     // result: { status, headers, body } — gửi về dưới dạng JSON
-    ```
-  </TabItem>
-  <TabItem label="Request / Response: fetch">
-    ```ts
-    // Đầu vào là Request chuẩn, đầu ra là Response chuẩn (Hono, Workers, Bun, Deno, Next.js route handlers…)
-    const response = await appCheck.fetch(request, { basePath: '/app-check' });
     ```
   </TabItem>
 </Tabs>
@@ -181,6 +181,11 @@ Mọi request được bảo vệ đều mang hai header do client thêm vào:
 Hãy kiểm tra chúng trong middleware, **trước khi** bất kỳ đoạn mã nào đọc hoặc parse body.
 
 <Tabs>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // đọc trên một bản sao (clone) của body
+    ```
+  </TabItem>
   <TabItem label="check (kiểu Node)">
     ```ts
     const result = await appCheck.check({
@@ -192,11 +197,6 @@ Hãy kiểm tra chúng trong middleware, **trước khi** bất kỳ đoạn mã
       authorization: header('authorization'), // cũng được ký: truyền null khi vắng mặt
       body: () => readBody(request), // bytes, null, một hàm, hoặc 'unchecked'
     });
-    ```
-  </TabItem>
-  <TabItem label="checkRequest (Request)">
-    ```ts
-    const result = await appCheck.checkRequest(request); // đọc trên một bản sao (clone) của body
     ```
   </TabItem>
 </Tabs>
@@ -248,6 +248,26 @@ Khi đó proof bắt buộc phải được ký cho một trong các host này, 
 ## Cách tích hợp theo framework
 
 <Tabs>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // chạy trước khi bất cứ thứ gì đọc body
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
   <TabItem label="Express">
     ```ts
     import express from 'express';
@@ -279,26 +299,6 @@ Khi đó proof bắt buộc phải được ký cho một trong các host này, 
         const { status, headers, body } = appCheck.errorResult(error);
         res.status(status).set(headers).json(body);
       }
-    });
-    ```
-  </TabItem>
-  <TabItem label="Hono (Node, Bun, Workers)">
-    ```ts
-    import { Hono } from 'hono';
-
-    const app = new Hono();
-
-    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
-
-    app.use('/api/*', async (c, next) => {
-      try {
-        const result = await appCheck.checkRequest(c.req.raw); // chạy trước khi bất cứ thứ gì đọc body
-        c.set('caller', result.verified ? result.caller : null);
-      } catch (error) {
-        const { status, headers, body } = appCheck.errorResult(error);
-        return c.json(body, status as 401, headers);
-      }
-      await next();
     });
     ```
   </TabItem>

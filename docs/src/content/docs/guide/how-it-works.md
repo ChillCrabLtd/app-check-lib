@@ -195,15 +195,15 @@ stateDiagram-v2
 
 | Threat | Stopped? | How |
 | --- | --- | --- |
-| Scripts and bots calling your API directly | ✅ | No attestation, no token |
-| A modified or repackaged app | ✅ | Its signing identity is not yours |
-| Emulators, simulators, bot farms on virtual devices | ✅ | They cannot attest (use debug tokens for your own testing) |
-| Replaying an attestation or a refresh | ✅ | Challenges are signed, expire and are used once |
-| A token copied off the device | ✅ | Requests must be signed by the hardware key |
-| A captured request sent again, or altered | ✅ | Signature over the whole request; `oneTimeProofs` for exact resends |
-| Your genuine app driven by a hooking tool on a jailbroken or rooted device | ⚠️ Partly | Attestation proves app and device, not runtime integrity. Limit by `caller.deviceId`, check business rules |
-| An Android device with a leaked, unrevoked keybox | ⚠️ Partly | Revocation list; `requireRemoteProvisioning` or `MEETS_STRONG_INTEGRITY` close it |
-| Play Integrity without `hardwareKey`, key extracted after one good verdict | ⚠️ | Turn on `hardwareKey` |
+| Scripts and bots calling your API directly | Yes | No attestation, no token |
+| A modified or repackaged app | Yes | Its signing identity is not yours |
+| Emulators, simulators, bot farms on virtual devices | Yes | They cannot attest (use debug tokens for your own testing) |
+| Replaying an attestation or a refresh | Yes | Challenges are signed, expire and are used once |
+| A token copied off the device | Yes | Requests must be signed by the hardware key |
+| A captured request sent again, or altered | Yes | Signature over the whole request; `oneTimeProofs` for exact resends |
+| Your genuine app driven by a hooking tool on a jailbroken or rooted device | Partly | Attestation proves app and device, not runtime integrity. Limit by `caller.deviceId`, check business rules |
+| An Android device with a leaked, unrevoked keybox | Partly | Revocation list; `requireRemoteProvisioning` or `MEETS_STRONG_INTEGRITY` close it |
+| Play Integrity without `hardwareKey`, key extracted after one good verdict | No | Turn on `hardwareKey` |
 
 App attestation raises the cost of abuse a lot. It is not a replacement for authentication, authorization and rate limits: keep those, and use `caller.deviceId` as one more signal.
 

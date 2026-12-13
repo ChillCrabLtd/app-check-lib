@@ -21,36 +21,43 @@ hero:
       variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid } from '@astrojs/starlight/components';
+import FeatureCard from '../../components/FeatureCard.astro';
 
 <CardGrid>
-  <LinkCard
-    title="🍎 iOS App Attest"
+  <FeatureCard
+    icon="apple"
+    title="iOS App Attest"
     description="The Secure Enclave proves that requests come from your app, signed by your team, on a genuine Apple device."
     href="/app-check-lib/guide/ios/"
   />
-  <LinkCard
-    title="🤖 Play Integrity or key attestation"
+  <FeatureCard
+    icon="mobile-android"
+    title="Play Integrity or key attestation"
     description="Google Play vouches for the app and the device, or the device's own secure hardware does, without Google Play."
     href="/app-check-lib/guide/android/"
   />
-  <LinkCard
-    title="⚡ Cheap on every request"
+  <FeatureCard
+    icon="rocket"
+    title="Cheap on every request"
     description="The device attests once. After that, each request costs one token check and one signature check, with no storage and no network call."
     href="/app-check-lib/guide/backend/"
   />
-  <LinkCard
-    title="🔏 Tokens that cannot be copied"
+  <FeatureCard
+    icon="padlock"
+    title="Tokens that cannot be copied"
     description="Each request is signed by a key that never leaves the device's hardware, so a token taken off the device is useless."
     href="/app-check-lib/guide/how-it-works/#step-3-every-api-request-is-signed"
   />
-  <LinkCard
-    title="🧩 Any framework, any runtime"
+  <FeatureCard
+    icon="puzzle"
+    title="Any framework, any runtime"
     description="Node.js 26 or Cloudflare Workers. node:http, Express, Hono or anything else. No runtime dependencies."
     href="/app-check-lib/guide/backend/#mount-the-exchange-routes"
   />
-  <LinkCard
-    title="🧭 Safe rollout"
+  <FeatureCard
+    icon="approve-check-circle"
+    title="Safe rollout"
     description="Start in log-only mode, see which app versions pass, then enforce. Every decision is reported to your logs."
     href="/app-check-lib/guide/production/"
   />

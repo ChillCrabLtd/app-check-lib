@@ -195,15 +195,15 @@ stateDiagram-v2
 
 | Mối đe dọa | Có chặn không? | Cách ngăn chặn |
 | --- | --- | --- |
-| Script và bot gọi trực tiếp API của bạn | ✅ | Không có chứng thực, không có token |
-| Ứng dụng bị chỉnh sửa hoặc đóng gói lại | ✅ | Danh tính ký ứng dụng không phải của bạn |
-| Trình giả lập (emulator, simulator), bot farm trên thiết bị ảo | ✅ | Không thể chứng thực (dùng debug token để tự kiểm thử) |
-| Phát lại một lần chứng thực hoặc làm mới token | ✅ | Challenge có chữ ký, có thời hạn và chỉ dùng một lần |
-| Token bị sao chép khỏi thiết bị | ✅ | Request phải được ký bởi khóa phần cứng |
-| Request bị bắt trên mạng rồi gửi lại hoặc sửa đổi | ✅ | Chữ ký bao phủ toàn bộ request; bật `oneTimeProofs` để chặn gửi lại nguyên vẹn |
-| Ứng dụng chính chủ bị điều khiển bởi công cụ hook trên thiết bị jailbreak/root | ⚠️ Một phần | Chứng thực chỉ chứng minh ứng dụng và thiết bị, không đảm bảo tính toàn vẹn lúc chạy. Hãy giới hạn theo `caller.deviceId` và kiểm tra quy tắc nghiệp vụ |
-| Thiết bị Android có keybox bị rò rỉ nhưng chưa bị thu hồi | ⚠️ Một phần | Danh sách thu hồi; bật `requireRemoteProvisioning` hoặc `MEETS_STRONG_INTEGRITY` để bịt kín |
-| Play Integrity không bật `hardwareKey`, khóa bị trích xuất sau một lần verdict hợp lệ | ⚠️ | Bật `hardwareKey` |
+| Script và bot gọi trực tiếp API của bạn | Có | Không có chứng thực, không có token |
+| Ứng dụng bị chỉnh sửa hoặc đóng gói lại | Có | Danh tính ký ứng dụng không phải của bạn |
+| Trình giả lập (emulator, simulator), bot farm trên thiết bị ảo | Có | Không thể chứng thực (dùng debug token để tự kiểm thử) |
+| Phát lại một lần chứng thực hoặc làm mới token | Có | Challenge có chữ ký, có thời hạn và chỉ dùng một lần |
+| Token bị sao chép khỏi thiết bị | Có | Request phải được ký bởi khóa phần cứng |
+| Request bị bắt trên mạng rồi gửi lại hoặc sửa đổi | Có | Chữ ký bao phủ toàn bộ request; bật `oneTimeProofs` để chặn gửi lại nguyên vẹn |
+| Ứng dụng chính chủ bị điều khiển bởi công cụ hook trên thiết bị jailbreak/root | Một phần | Chứng thực chỉ chứng minh ứng dụng và thiết bị, không đảm bảo tính toàn vẹn lúc chạy. Hãy giới hạn theo `caller.deviceId` và kiểm tra quy tắc nghiệp vụ |
+| Thiết bị Android có keybox bị rò rỉ nhưng chưa bị thu hồi | Một phần | Danh sách thu hồi; bật `requireRemoteProvisioning` hoặc `MEETS_STRONG_INTEGRITY` để bịt kín |
+| Play Integrity không bật `hardwareKey`, khóa bị trích xuất sau một lần verdict hợp lệ | Không | Bật `hardwareKey` |
 
 Chứng thực ứng dụng làm tăng chi phí tấn công lên rất nhiều. Tuy nhiên, nó không thay thế cho xác thực người dùng (authentication), phân quyền (authorization) và giới hạn tần suất (rate limit): hãy giữ nguyên các cơ chế đó và sử dụng `caller.deviceId` như một tín hiệu bổ sung.
 

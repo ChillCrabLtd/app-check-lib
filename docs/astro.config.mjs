@@ -26,6 +26,26 @@ const mermaidPlugin = {
   },
 };
 
+// Open external Markdown/MDX links in a new tab while keeping internal doc navigation in-tab.
+const externalLinksPlugin = {
+  name: 'external-links',
+  element: {
+    filter: ['a'],
+    /** @param {any} node @param {any} ctx */
+    visit(node, ctx) {
+      const href = node.properties?.href;
+      if (
+        typeof href === 'string' &&
+        /^https?:\/\//.test(href) &&
+        !/^https:\/\/chillcrabltd\.github\.io(\/|$)/.test(href)
+      ) {
+        ctx.setProperty(node, 'target', '_blank');
+        ctx.setProperty(node, 'rel', 'noopener noreferrer');
+      }
+    },
+  },
+};
+
 export default defineConfig({
   // Served from https://chillcrabltd.github.io/app-check-lib/.
   site: 'https://chillcrabltd.github.io',
@@ -33,6 +53,7 @@ export default defineConfig({
   markdown: {
     processor: satteri({
       mdastPlugins: [mermaidPlugin],
+      hastPlugins: [externalLinksPlugin],
     }),
   },
   integrations: [
@@ -56,13 +77,11 @@ export default defineConfig({
         { icon: 'github', label: 'GitHub', href: repository },
         { icon: 'npm', label: 'npm', href: 'https://www.npmjs.com/package/@chillcrab/app-check' },
       ],
-      editLink: {
-        baseUrl: `${repository}/edit/main/docs/`,
-      },
       lastUpdated: true,
       customCss: ['./src/styles/custom.css'],
       components: {
         Footer: './src/components/Footer.astro',
+        SocialIcons: './src/components/SocialIcons.astro',
       },
       plugins: [starlightLinksValidator()],
       sidebar: [

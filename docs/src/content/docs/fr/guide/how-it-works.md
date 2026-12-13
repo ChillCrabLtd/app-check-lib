@@ -195,15 +195,15 @@ stateDiagram-v2
 
 | Menace | Bloquée ? | Comment |
 | --- | --- | --- |
-| Scripts et bots appelant votre API directement | ✅ | Pas d'attestation, pas de jeton |
-| Application modifiée ou reconditionnée | ✅ | Son identité de signature n'est pas la vôtre |
-| Émulateurs, simulateurs, fermes de bots sur appareils virtuels | ✅ | Ils ne peuvent pas s'attester (utilisez des jetons de débogage pour vos propres tests) |
-| Rejeu d'une attestation ou d'un renouvellement | ✅ | Les défis sont signés, expirent et sont à usage unique |
-| Jeton copié hors de l'appareil | ✅ | Les requêtes doivent être signées par la clé matérielle |
-| Requête capturée puis renvoyée ou altérée | ✅ | Signature couvrant toute la requête ; `oneTimeProofs` contre les renvois exacts |
-| Votre vraie app pilotée par un outil de hooking sur un appareil jailbreaké ou rooté | ⚠️ Partiellement | L'attestation prouve l'app et l'appareil, pas l'intégrité à l'exécution. Limitez par `caller.deviceId`, vérifiez les règles métier |
-| Appareil Android avec une keybox divulguée et non révoquée | ⚠️ Partiellement | Liste de révocation ; `requireRemoteProvisioning` ou `MEETS_STRONG_INTEGRITY` ferment cette brèche |
-| Play Integrity sans `hardwareKey`, clé extraite après un bon verdict | ⚠️ | Activez `hardwareKey` |
+| Scripts et bots appelant votre API directement | Oui | Pas d'attestation, pas de jeton |
+| Application modifiée ou reconditionnée | Oui | Son identité de signature n'est pas la vôtre |
+| Émulateurs, simulateurs, fermes de bots sur appareils virtuels | Oui | Ils ne peuvent pas s'attester (utilisez des jetons de débogage pour vos propres tests) |
+| Rejeu d'une attestation ou d'un renouvellement | Oui | Les défis sont signés, expirent et sont à usage unique |
+| Jeton copié hors de l'appareil | Oui | Les requêtes doivent être signées par la clé matérielle |
+| Requête capturée puis renvoyée ou altérée | Oui | Signature couvrant toute la requête ; `oneTimeProofs` contre les renvois exacts |
+| Votre vraie app pilotée par un outil de hooking sur un appareil jailbreaké ou rooté | Partiellement | L'attestation prouve l'app et l'appareil, pas l'intégrité à l'exécution. Limitez par `caller.deviceId`, vérifiez les règles métier |
+| Appareil Android avec une keybox divulguée et non révoquée | Partiellement | Liste de révocation ; `requireRemoteProvisioning` ou `MEETS_STRONG_INTEGRITY` ferment cette brèche |
+| Play Integrity sans `hardwareKey`, clé extraite après un bon verdict | Non | Activez `hardwareKey` |
 
 L'attestation d'application augmente fortement le coût des abus. Elle ne remplace ni l'authentification, ni l'autorisation, ni les limitations de débit : conservez-les et utilisez `caller.deviceId` comme signal supplémentaire.
 

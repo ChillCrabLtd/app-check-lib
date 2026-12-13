@@ -152,17 +152,17 @@ L'application appelle sept routes, toutes en `POST` avec un corps JSON. Vous n'a
 Deux façons de les servir :
 
 <Tabs>
+  <TabItem label="Request / Response : fetch">
+    ```ts
+    // Request standard en entrée, Response standard en sortie (Hono, Workers, Bun, Deno, route handlers Next.js…)
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
   <TabItem label="Tout framework : handle">
     ```ts
     // route : la partie après votre préfixe, ex. "ios/attest" ; body : l'objet JSON parsé
     const result = await appCheck.handle(route, body);
     // result : { status, headers, body } — renvoyez-le en JSON
-    ```
-  </TabItem>
-  <TabItem label="Request / Response : fetch">
-    ```ts
-    // Request standard en entrée, Response standard en sortie (Hono, Workers, Bun, Deno, route handlers Next.js…)
-    const response = await appCheck.fetch(request, { basePath: '/app-check' });
     ```
   </TabItem>
 </Tabs>
@@ -181,6 +181,11 @@ Chaque requête protégée comporte deux en-têtes ajoutés par le client :
 Vérifiez-les dans un middleware, **avant** que quoi que ce soit ne lise ou ne parse le corps.
 
 <Tabs>
+  <TabItem label="checkRequest (Request)">
+    ```ts
+    const result = await appCheck.checkRequest(request); // lit un clone du corps
+    ```
+  </TabItem>
   <TabItem label="check (style Node)">
     ```ts
     const result = await appCheck.check({
@@ -192,11 +197,6 @@ Vérifiez-les dans un middleware, **avant** que quoi que ce soit ne lise ou ne p
       authorization: header('authorization'), // signé aussi : null si absent
       body: () => readBody(request), // octets, null, une fonction ou 'unchecked'
     });
-    ```
-  </TabItem>
-  <TabItem label="checkRequest (Request)">
-    ```ts
-    const result = await appCheck.checkRequest(request); // lit un clone du corps
     ```
   </TabItem>
 </Tabs>
@@ -248,6 +248,26 @@ La preuve doit alors être signée pour l'un d'entre eux, quelle que soit la val
 ## Recettes par framework
 
 <Tabs>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // avant que quoi que ce soit ne lise le corps
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
   <TabItem label="Express">
     ```ts
     import express from 'express';
@@ -279,26 +299,6 @@ La preuve doit alors être signée pour l'un d'entre eux, quelle que soit la val
         const { status, headers, body } = appCheck.errorResult(error);
         res.status(status).set(headers).json(body);
       }
-    });
-    ```
-  </TabItem>
-  <TabItem label="Hono (Node, Bun, Workers)">
-    ```ts
-    import { Hono } from 'hono';
-
-    const app = new Hono();
-
-    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
-
-    app.use('/api/*', async (c, next) => {
-      try {
-        const result = await appCheck.checkRequest(c.req.raw); // avant que quoi que ce soit ne lise le corps
-        c.set('caller', result.verified ? result.caller : null);
-      } catch (error) {
-        const { status, headers, body } = appCheck.errorResult(error);
-        return c.json(body, status as 401, headers);
-      }
-      await next();
     });
     ```
   </TabItem>

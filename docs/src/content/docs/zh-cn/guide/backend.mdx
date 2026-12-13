@@ -152,17 +152,17 @@ INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
 提供两种挂载方式：
 
 <Tabs>
+  <TabItem label="Request / Response：fetch">
+    ```ts
+    // 标准 Request 输入，标准 Response 输出（适用于 Hono、Workers、Bun、Deno、Next.js 路由处理函数等）
+    const response = await appCheck.fetch(request, { basePath: '/app-check' });
+    ```
+  </TabItem>
   <TabItem label="任意框架：handle">
     ```ts
     // route：前缀之后的路径部分，例如 "ios/attest"；body：已解析的 JSON 对象
     const result = await appCheck.handle(route, body);
     // result: { status, headers, body } —— 按 JSON 发送响应即可
-    ```
-  </TabItem>
-  <TabItem label="Request / Response：fetch">
-    ```ts
-    // 标准 Request 输入，标准 Response 输出（适用于 Hono、Workers、Bun、Deno、Next.js 路由处理函数等）
-    const response = await appCheck.fetch(request, { basePath: '/app-check' });
     ```
   </TabItem>
 </Tabs>
@@ -181,6 +181,11 @@ INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
 请在中间件中校验它们，并且要放在**任何读取或解析请求体的逻辑之前**。
 
 <Tabs>
+  <TabItem label="checkRequest（标准 Request）">
+    ```ts
+    const result = await appCheck.checkRequest(request); // 读取克隆后的请求体
+    ```
+  </TabItem>
   <TabItem label="check（Node 风格）">
     ```ts
     const result = await appCheck.check({
@@ -192,11 +197,6 @@ INSERT INTO app_check_store (key, value, expires_at) VALUES (?1, ?2, ?3)
       authorization: header('authorization'), // 同样参与签名：缺失时传 null
       body: () => readBody(request), // 原始字节、null、延迟读取函数，或 'unchecked'
     });
-    ```
-  </TabItem>
-  <TabItem label="checkRequest（标准 Request）">
-    ```ts
-    const result = await appCheck.checkRequest(request); // 读取克隆后的请求体
     ```
   </TabItem>
 </Tabs>
@@ -248,6 +248,26 @@ proofHosts: ['api.example.com'], // 若端口不是 80 或 443，需附带端口
 ## 常见框架示例
 
 <Tabs>
+  <TabItem label="Hono (Node, Bun, Workers)">
+    ```ts
+    import { Hono } from 'hono';
+
+    const app = new Hono();
+
+    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
+
+    app.use('/api/*', async (c, next) => {
+      try {
+        const result = await appCheck.checkRequest(c.req.raw); // 在任何逻辑读取请求体之前调用
+        c.set('caller', result.verified ? result.caller : null);
+      } catch (error) {
+        const { status, headers, body } = appCheck.errorResult(error);
+        return c.json(body, status as 401, headers);
+      }
+      await next();
+    });
+    ```
+  </TabItem>
   <TabItem label="Express">
     ```ts
     import express from 'express';
@@ -279,26 +299,6 @@ proofHosts: ['api.example.com'], // 若端口不是 80 或 443，需附带端口
         const { status, headers, body } = appCheck.errorResult(error);
         res.status(status).set(headers).json(body);
       }
-    });
-    ```
-  </TabItem>
-  <TabItem label="Hono (Node, Bun, Workers)">
-    ```ts
-    import { Hono } from 'hono';
-
-    const app = new Hono();
-
-    app.all('/app-check/*', (c) => appCheck.fetch(c.req.raw, { basePath: '/app-check' }));
-
-    app.use('/api/*', async (c, next) => {
-      try {
-        const result = await appCheck.checkRequest(c.req.raw); // 在任何逻辑读取请求体之前调用
-        c.set('caller', result.verified ? result.caller : null);
-      } catch (error) {
-        const { status, headers, body } = appCheck.errorResult(error);
-        return c.json(body, status as 401, headers);
-      }
-      await next();
     });
     ```
   </TabItem>
