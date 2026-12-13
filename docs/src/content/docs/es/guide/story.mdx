@@ -1,0 +1,143 @@
+---
+title: Una historia de la vida real
+description: Avanza escena por escena por 8 ilustraciones para entender cómo funciona App Check sin necesidad de saber criptografía.
+tableOfContents: false
+---
+
+import StoryBoard from '../../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="Anterior"
+  nextLabel="Siguiente"
+  scenes={[
+    {
+      id: 'impostor',
+      title: 'Cualquiera puede fotocopiar una entrada de papel',
+      caption:
+        'Imagina que tu API es un club privado. Si el portero solo revisa una entrada con código impreso (una API key), cualquier extraño puede fotografiar la de Alex y entrar. El portero no puede saber quién es real.',
+      tag: 'Por qué fallan las API keys fijas',
+      labels: {
+        club: 'CLUB PRIVADO (API)',
+        ticket: 'CLAVE VIP',
+        copyTicket: 'COPIA',
+        realMember: 'Alex (app real)',
+        impostor: 'Impostor (bot)',
+        guard: 'Portero (backend)',
+        guardAsk: '¿Quién es el real?',
+      },
+    },
+    {
+      id: 'ring',
+      title: 'Usar un chip sellado imposible de clonar (como una tarjeta bancaria)',
+      caption:
+        'Igual que los bancos cambiaron la banda magnética por el chip EMV, el teléfono de Alex guarda un secreto dentro de un chip sellado. Nadie puede leerlo ni clonarlo: genera un código de firma único para cada documento.',
+      tag: 'Clave privada en Secure Enclave / TEE',
+      labels: {
+        chip: 'CHIP SELLADO',
+        privateKey: 'SECRETO EN CHIP',
+        cannotCopy: 'Imposible de leer o clonar',
+        staysInside: 'Como un chip bancario EMV',
+        canStamp: 'Firma única por documento',
+        publicPrint: 'La clave pública solo verifica',
+      },
+    },
+    {
+      id: 'challenge',
+      title: 'Primera visita: el portero entrega un número de un solo uso',
+      caption:
+        'La primera vez que llega Alex, el portero aún no conoce este chip. Escribe un número aleatorio (#8492) en una nota —válida 5 minutos y de un solo uso— para impedir que alguien reutilice una prueba antigua.',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: 'Alex (tu app)',
+        guard: 'Portero (backend)',
+        noteTitle: 'CÓDIGO ÚNICO',
+        noteRule: '5 min · 1 solo uso',
+        oldSlip: 'Nota vencida',
+      },
+    },
+    {
+      id: 'notary',
+      title: 'El fabricante (Apple / Google) certifica que el chip es real',
+      caption:
+        'Alex lleva el código #8492 a Apple o Google. Comprueban que es un chip físico genuino ejecutando tu app sin modificar, y sellan un certificado oficial que vincula la clave pública de verificación del chip con #8492.',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: 'AUTORIDAD OFICIAL (APPLE / GOOGLE)',
+        certTitle: 'Certificado oficial',
+        certApp: 'App: tu app genuina',
+        certKey: 'Chip: hardware auténtico',
+        certCode: 'Validado para: #8492',
+        sealNote: 'Firmado con el Sello Raíz de Apple / Google',
+      },
+    },
+    {
+      id: 'pass',
+      title: 'El portero compara el sello en la pared y entrega un pase de 1 h',
+      caption:
+        'De vuelta en el club, el portero compara el sello del certificado con el Sello Raíz enmarcado en la pared (integrado en tu backend). ¡Coinciden! Alex recibe un pase de 1 hora con la clave pública de verificación, que solo sirve para comprobar y nunca para firmar.',
+      tag: 'ios/attest · android/* → token X-App-Check',
+      labels: {
+        wallSeal: 'SELLO RAÍZ OFICIAL',
+        builtIn: 'Integrado en tu backend',
+        certIn: 'Certificado de Alex',
+        wristband: 'PASE 1 HORA',
+        validHour: 'Válido 60 min',
+        printsOnBand: 'Clave pública de verificación',
+        publicSaved: 'Solo verifica, nunca firma',
+      },
+    },
+    {
+      id: 'entry',
+      title: 'En cada pedido: muestra el pase y el chip firma el ticket',
+      caption:
+        'Durante la siguiente hora, Alex no vuelve a contactar con Apple ni Google. En cada pedido (“1 café, $5”), el chip calcula un código único (SIG:7A3F) ligado al importe, usuario y hora. El portero lo comprueba en 1 milisegundo.',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: 'PASE 1 HORA',
+        hasPrint: 'Clave pública de verificación',
+        orderTitle: 'Ticket de pedido',
+        orderItem: 'POST /orders · $5',
+        orderMeta: 'Usuario + hora + cuerpo',
+        freshThumb: 'Código del chip',
+        allowed: '200 OK',
+        matchInstant: '¡Firma válida!',
+        noCalls: 'Sin BD · sin llamar a Apple/Google',
+      },
+    },
+    {
+      id: 'thief',
+      title: 'Si un ladrón copia el pase o cambia $5 por $500, queda bloqueado',
+      caption:
+        'Aunque un ladrón fotografíe el pase de 1 hora (¡que solo lleva la clave pública!) o altere un pedido de $5 a $500, no tiene el chip físico de Alex. Es matemáticamente imposible calcular un código válido y el portero lo bloquea al instante.',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: 'Pase de 1 hora copiado',
+        needsFinger: 'La clave pública no firma',
+        tampered: 'Pedido alterado',
+        fakePrint: 'Sin código válido',
+        rejected: '401 BLOQUEADO',
+        mismatch: 'Firma no válida',
+        noFinger: 'Sin chip físico',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1 hora —o 10 horas— después: renovación directa en la puerta',
+      caption:
+        'Tanto si Alex regresa tras 1 hora como tras 10 horas, el portero recuerda la clave de verificación de su chip durante 30–90 días. El chip firma un número nuevo en la misma puerta y recibe un pase nuevo de 1 hora gratis.',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: 'Sin acudir a Apple / Google (0 llamadas)',
+        expiredBand: 'Pase vencido (1 h o 10 h después)',
+        stampDoor: 'El chip firma en la puerta',
+        directCheck: 'Verificación directa',
+        newBand: 'NUEVO PASE 1 H',
+        freshHour: '60 minutos nuevos',
+        fastFree: 'Rápido y gratis',
+        noQuota: 'Sin gastar cuota Play / Apple',
+      },
+    },
+  ]}
+/>
+
+¿Quieres ver la criptografía real detrás del chip seguro y los sellos raíz? Continúa con [Claves, certificados y confianza](/app-check-lib/es/guide/cryptography/) o ve directo a [Primeros pasos](/app-check-lib/es/guide/getting-started/).

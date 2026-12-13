@@ -1,0 +1,143 @@
+---
+title: 身近な例でわかるストーリー
+description: 8つのイラストを1枚ずつめくりながら、暗号の専門知識なしでApp Checkの仕組みを直感的に理解できます。
+tableOfContents: false
+---
+
+import StoryBoard from '../../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="戻る"
+  nextLabel="次へ"
+  scenes={[
+    {
+      id: 'impostor',
+      title: '紙のチケットやバーコードは誰でもコピーできる',
+      caption:
+        'あなたのAPIを会員制クラブに例えてみましょう。ドアマンが印刷されたチケット（APIキー）しか確認しないなら、誰でも写真をコピーして入れてしまいます。誰が本物か見分けられません。',
+      tag: '固定APIキーが破られる理由',
+      labels: {
+        club: '会員制クラブ (API)',
+        ticket: 'VIP券',
+        copyTicket: 'コピー',
+        realMember: '正規アプリ',
+        impostor: 'なりすまし (ボット)',
+        guard: 'ドアマン (サーバー)',
+        guardAsk: '本物はどっち？',
+      },
+    },
+    {
+      id: 'ring',
+      title: '複製不可能な密閉ICチップを使う（銀行ICカードと同じ仕組み）',
+      caption:
+        '銀行が磁気カードからICチップカードに変えたように、スマホ内の密閉チップが秘密鍵を保持します。中身を読み取ることも複製することも不可能で、伝票ごとにその内容専用の署名コードを1つずつ生成します。',
+      tag: 'Secure Enclave / TEE内の秘密鍵',
+      labels: {
+        chip: '密閉ICチップ',
+        privateKey: 'チップ内の秘密鍵',
+        cannotCopy: '読み取り・複製は不可能',
+        staysInside: '銀行のICカードと同じ構造',
+        canStamp: '書類ごとに専用コードを生成',
+        publicPrint: '公開鍵は検証専用（署名不可）',
+      },
+    },
+    {
+      id: 'challenge',
+      title: '初来店：ドアマンが使い捨てのランダム番号を渡す',
+      caption:
+        '初めて来たとき、ドアマンはまだこのチップを知りません。そこで5分間だけ有効な使い捨ての番号（#8492）をメモに書いて渡します。昨日の古い証明の使い回しを防ぐためです。',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: '正規アプリ',
+        guard: 'ドアマン (サーバー)',
+        noteTitle: '使い捨て番号',
+        noteRule: '5分間有効・1回限り',
+        oldSlip: '期限切れメモ',
+      },
+    },
+    {
+      id: 'notary',
+      title: '製造元（Apple / Google）が本物のチップと証明する',
+      caption:
+        '本人は番号 #8492 をAppleまたはGoogleへ提出します。正規ハードウェア上で改ざんされていないアプリだと確認されると、チップの公開検証鍵と #8492 を結び付けた公式証明書が発行されます。',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: '公式認証機関 (APPLE / GOOGLE)',
+        certTitle: '公式証明書',
+        certApp: 'アプリ：正規のアプリ',
+        certKey: 'チップ：正規ハードウェア',
+        certCode: '確認番号：#8492',
+        sealNote: 'Apple / Googleの公式ルート印で署名',
+      },
+    },
+    {
+      id: 'pass',
+      title: '壁の公式見本印と照合し、1時間パスを発行する',
+      caption:
+        'クラブに戻ると、ドアマンは証明書の印影を壁の公式ルート見本印（サーバー内蔵のRoot CA）と照合します。一致したら、チップの公開検証鍵を記した1時間パスを発行します。検証鍵を見られても偽造はできません。',
+      tag: 'ios/attest · android/* → X-App-Checkトークン',
+      labels: {
+        wallSeal: '公式ルート見本印',
+        builtIn: 'サーバーに内蔵済み',
+        certIn: '持参した証明書',
+        wristband: '1時間パス',
+        validHour: '60分間有効',
+        printsOnBand: '公開検証鍵を記載',
+        publicSaved: '検証専用で署名は不可',
+      },
+    },
+    {
+      id: 'entry',
+      title: '注文のたびに：パスを見せ、チップがその伝票専用の署名を作る',
+      caption:
+        '次の1時間はAppleやGoogleへの連絡は不要です。注文（「コーヒー1杯、$5」）のたびに、チップがその金額・ユーザー・時刻専用の署名コード（SIG:7A3F）を計算し、ドアマンが1ミリ秒で照合します。',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: '1時間パス',
+        hasPrint: '公開検証鍵を記載',
+        orderTitle: '注文伝票',
+        orderItem: 'POST /orders · $5',
+        orderMeta: 'ユーザー・時刻・本文',
+        freshThumb: 'チップ生成の署名',
+        allowed: '200 OK',
+        matchInstant: '署名が一致！',
+        noCalls: 'DB不要・外部通信ゼロ',
+      },
+    },
+    {
+      id: 'thief',
+      title: 'パスを盗んでも、$5を$500に書き換えても即ブロック',
+      caption:
+        '泥棒が1時間パスを撮影しても（載っているのは署名できない検証鍵だけ）、伝票の$5を$500に書き換えても無駄です。物理チップがない限り正しい署名コードを計算することは数学的に不可能で、即座に拒否されます。',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: '盗まれた1時間パス',
+        needsFinger: '検証鍵では署名不可',
+        tampered: '改ざんされた伝票',
+        fakePrint: '署名コードを計算不可',
+        rejected: '401 拒否',
+        mismatch: '署名が不一致',
+        noFinger: '物理チップなし',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1時間後でも10時間後でも：入口でそのまま新しいパスへ更新',
+      caption:
+        '1時間後でも10時間後でも、サーバーはチップの検証鍵を30〜90日間覚えています。入口で新しいランダム番号にチップが署名するだけで、AppleやGoogleへ戻らず無料で新しい1時間パスを受け取れます。',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: 'Apple / Googleへの連絡なし（0回）',
+        expiredBand: '期限切れ（1時間後・10時間後）',
+        stampDoor: '入口で新しい番号に署名',
+        directCheck: 'その場で直接確認',
+        newBand: '新しい1時間パス',
+        freshHour: '新たに60分間有効',
+        fastFree: '高速・無料',
+        noQuota: 'Play / Appleクォータ消費なし',
+      },
+    },
+  ]}
+/>
+
+この密閉チップと公式ルート印を支える暗号の仕組みを詳しく知りたい方は、[鍵・証明書・信頼の連鎖](/app-check-lib/ja/guide/cryptography/) または [はじめに](/app-check-lib/ja/guide/getting-started/) へ進んでください。

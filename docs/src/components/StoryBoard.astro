@@ -1,0 +1,961 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+
+export interface StoryScene {
+  id: 'impostor' | 'ring' | 'challenge' | 'notary' | 'pass' | 'entry' | 'thief' | 'refresh';
+  title: string;
+  caption: string;
+  tag: string;
+  labels: Record<string, string>;
+}
+
+interface Props {
+  scenes: StoryScene[];
+  prevLabel: string;
+  nextLabel: string;
+}
+
+const { scenes, prevLabel, nextLabel } = Astro.props;
+---
+
+<div class="story-viewer not-content" data-story-viewer data-total={scenes.length}>
+  <div class="stage-card">
+    {
+      scenes.map((scene, index) => (
+        <section class="slide" data-slide={index} hidden={index !== 0}>
+          <div class="artwork">
+            {/* SCENE 1: Club doorway — Real member & Impostor both hold identical paper tickets */}
+            {scene.id === 'impostor' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <defs>
+                  <linearGradient id="s1-sky" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--sb-bg-top)" />
+                    <stop offset="100%" stop-color="var(--sb-bg)" />
+                  </linearGradient>
+                </defs>
+                <rect width="760" height="400" fill="url(#s1-sky)" />
+                {/* Floor & sidewalk */}
+                <rect x="0" y="314" width="760" height="86" fill="var(--sb-floor)" />
+                <line x1="0" y1="314" x2="760" y2="314" stroke="var(--sb-line)" stroke-width="2" />
+
+                {/* Club building facade on the right */}
+                <rect x="515" y="42" width="245" height="272" fill="var(--sb-wall)" stroke="var(--sb-line)" stroke-width="2" />
+                <rect x="552" y="64" width="166" height="34" rx="6" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="2" />
+                <text x="635" y="86" text-anchor="middle" class="lbl-accent-sm">{scene.labels.club}</text>
+                {/* Arched entrance doorway */}
+                <path d="M572 314 V170 A63 63 0 0 1 698 170 V314 Z" fill="var(--sb-bg-top)" stroke="var(--sb-line-strong)" stroke-width="3" />
+                <path d="M582 314 V174 A53 53 0 0 1 688 174 V314 Z" fill="var(--sb-surface)" stroke="var(--sb-line)" stroke-width="1.5" />
+                <circle cx="668" cy="242" r="5" fill="var(--sb-accent)" />
+
+                {/* Velvet rope stanchion beside entrance */}
+                <rect x="424" y="254" width="8" height="60" rx="3" fill="var(--sb-line-strong)" />
+                <circle cx="428" cy="250" r="7" fill="var(--sb-accent)" />
+                <path d="M432 256 Q462 286 490 256" fill="none" stroke="var(--sb-danger)" stroke-width="5" stroke-linecap="round" />
+
+                {/* Ground shadows */}
+                <ellipse cx="145" cy="322" rx="44" ry="8" fill="var(--sb-shadow)" />
+                <ellipse cx="322" cy="322" rx="44" ry="8" fill="var(--sb-shadow)" />
+                <ellipse cx="520" cy="322" rx="46" ry="9" fill="var(--sb-shadow)" />
+
+                {/* Real member (left, emerald jacket, friendly face) */}
+                <g transform="translate(145, 198)">
+                  {/* Legs */}
+                  <rect x="-18" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <rect x="4" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  {/* Torso */}
+                  <path d="M-28 2 C-28 -14 28 -14 28 2 L32 74 H-32 Z" fill="var(--sb-accent)" />
+                  {/* Inner shirt collar */}
+                  <polygon points="-8,-10 8,-10 0,10" fill="var(--sb-surface)" />
+                  {/* Arm holding ticket */}
+                  <path d="M26 10 L58 24 L52 38 L22 26 Z" fill="var(--sb-accent)" />
+                  <circle cx="58" cy="31" r="7" fill="var(--sb-skin)" />
+                  {/* Head & hair */}
+                  <circle cx="0" cy="-34" r="24" fill="var(--sb-skin)" />
+                  <path d="M-24 -38 C-24 -64 24 -64 24 -38 C16 -46 -16 -46 -24 -38 Z" fill="var(--sb-hair)" />
+                  <circle cx="-7" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <circle cx="8" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <path d="M-6 -22 Q1 -17 8 -22" fill="none" stroke="var(--sb-hair)" stroke-width="2.2" stroke-linecap="round" />
+                  {/* Paper Ticket */}
+                  <g transform="translate(56, 4) rotate(-8)">
+                    <rect x="0" y="0" width="66" height="38" rx="5" fill="var(--sb-paper)" stroke="var(--sb-accent)" stroke-width="2" />
+                    <line x1="10" y1="14" x2="56" y2="14" stroke="var(--sb-accent)" stroke-width="2.5" stroke-linecap="round" />
+                    <text x="33" y="30" text-anchor="middle" class="lbl-ticket">{scene.labels.ticket}</text>
+                  </g>
+                </g>
+                <text x="145" y="356" text-anchor="middle" class="lbl-accent">{scene.labels.realMember}</text>
+
+                {/* Impostor (middle, red hoodie & sunglasses, holding identical photocopied ticket) */}
+                <g transform="translate(322, 198)">
+                  <rect x="-18" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <rect x="4" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <path d="M-29 2 C-29 -14 29 -14 29 2 L33 74 H-33 Z" fill="var(--sb-danger)" />
+                  {/* Hoodie outline around head */}
+                  <path d="M-29 -30 C-30 -68 30 -68 29 -30 L26 -4 H-26 Z" fill="var(--sb-danger)" />
+                  <circle cx="0" cy="-33" r="20" fill="var(--sb-skin)" />
+                  {/* Dark sunglasses */}
+                  <rect x="-16" y="-40" width="14" height="9" rx="3" fill="#181c20" />
+                  <rect x="2" y="-40" width="14" height="9" rx="3" fill="#181c20" />
+                  <line x1="-2" y1="-36" x2="2" y2="-36" stroke="#181c20" stroke-width="2" />
+                  {/* Smirk */}
+                  <path d="M-5 -21 Q3 -20 9 -24" fill="none" stroke="#181c20" stroke-width="2.2" stroke-linecap="round" />
+                  {/* Arm holding copied ticket */}
+                  <path d="M26 10 L58 24 L52 38 L22 26 Z" fill="var(--sb-danger)" />
+                  <circle cx="58" cy="31" r="7" fill="var(--sb-skin)" />
+                  {/* Copied ticket with dashed border */}
+                  <g transform="translate(56, 4) rotate(-6)">
+                    <rect x="0" y="0" width="66" height="38" rx="5" fill="var(--sb-paper)" stroke="var(--sb-danger)" stroke-width="2" stroke-dasharray="5 3" />
+                    <line x1="10" y1="14" x2="56" y2="14" stroke="var(--sb-danger)" stroke-width="2.5" stroke-linecap="round" />
+                    <text x="33" y="30" text-anchor="middle" class="lbl-ticket-red">{scene.labels.copyTicket}</text>
+                  </g>
+                </g>
+                <text x="322" y="356" text-anchor="middle" class="lbl-danger">{scene.labels.impostor}</text>
+
+                {/* Bouncer / Guard (right) looking confused */}
+                <g transform="translate(518, 192)">
+                  <rect x="-20" y="72" width="15" height="52" rx="6" fill="var(--sb-uniform-dark)" />
+                  <rect x="5" y="72" width="15" height="52" rx="6" fill="var(--sb-uniform-dark)" />
+                  <path d="M-33 0 C-33 -16 33 -16 33 0 L36 78 H-36 Z" fill="var(--sb-uniform)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  {/* Shield badge on chest */}
+                  <path d="M12 12 L22 15 V23 C22 29 17 33 12 35 C7 33 2 29 2 23 V15 Z" fill="var(--sb-accent)" />
+                  {/* Head & Guard Cap */}
+                  <circle cx="0" cy="-35" r="24" fill="var(--sb-skin)" />
+                  <path d="M-27 -46 L27 -46 L22 -64 H-22 Z" fill="var(--sb-uniform)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <rect x="-30" y="-48" width="60" height="7" rx="3.5" fill="var(--sb-uniform-dark)" />
+                  {/* Confused eyes & brow */}
+                  <circle cx="-8" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <circle cx="7" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <path d="M-13 -40 L-4 -38 M4 -41 L13 -39" stroke="var(--sb-hair)" stroke-width="2" stroke-linecap="round" />
+                  <line x1="-6" y1="-21" x2="6" y2="-21" stroke="var(--sb-hair)" stroke-width="2.2" stroke-linecap="round" />
+                </g>
+                <text x="518" y="356" text-anchor="middle" class="lbl-muted">{scene.labels.guard}</text>
+
+                {/* Guard Speech Bubble (clear of the club sign on the right) */}
+                <g transform="translate(314, 34)">
+                  <rect x="0" y="0" width="214" height="54" rx="14" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <path d="M174 54 L194 72 L196 54" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <line x1="175" y1="54" x2="195" y2="54" stroke="var(--sb-surface)" stroke-width="3" />
+                  <text x="107" y="32" text-anchor="middle" class="lbl-strong">{scene.labels.guardAsk}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 2: Uncopyable fingerprint locked inside smartphone hardware chip */}
+            {scene.id === 'ring' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+
+                {/* Large sleek smartphone on the left-center */}
+                <g transform="translate(120, 38)">
+                  <rect x="0" y="0" width="212" height="324" rx="30" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="3" />
+                  <rect x="14" y="14" width="184" height="296" rx="20" fill="var(--sb-bg-top)" stroke="var(--sb-line)" stroke-width="1.5" />
+                  <rect x="76" y="24" width="60" height="8" rx="4" fill="var(--sb-line-strong)" />
+
+                  {/* Sealed hardware safe chamber inside phone */}
+                  <rect x="30" y="56" width="152" height="218" rx="16" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="3" />
+                  {/* Corner bolts on safe */}
+                  <circle cx="44" cy="70" r="4" fill="var(--sb-accent)" />
+                  <circle cx="168" cy="70" r="4" fill="var(--sb-accent)" />
+                  <circle cx="44" cy="260" r="4" fill="var(--sb-accent)" />
+                  <circle cx="168" cy="260" r="4" fill="var(--sb-accent)" />
+
+                  <text x="106" y="92" text-anchor="middle" class="lbl-accent-sm">{scene.labels.chip}</text>
+
+                  {/* Sealed microchip with circuit pins + padlock core (like a bank EMV chip) */}
+                  <g transform="translate(106, 162)">
+                    {/* Circuit pins top, bottom, left, right */}
+                    <g stroke="var(--sb-accent)" stroke-width="3" stroke-linecap="round">
+                      <line x1="-22" y1="-44" x2="-22" y2="-34" />
+                      <line x1="0" y1="-44" x2="0" y2="-34" />
+                      <line x1="22" y1="-44" x2="22" y2="-34" />
+                      <line x1="-22" y1="34" x2="-22" y2="44" />
+                      <line x1="0" y1="34" x2="0" y2="44" />
+                      <line x1="22" y1="34" x2="22" y2="44" />
+                      <line x1="-44" y1="-18" x2="-34" y2="-18" />
+                      <line x1="-44" y1="0" x2="-34" y2="0" />
+                      <line x1="-44" y1="18" x2="-34" y2="18" />
+                      <line x1="34" y1="-18" x2="44" y2="-18" />
+                      <line x1="34" y1="0" x2="44" y2="0" />
+                      <line x1="34" y1="18" x2="44" y2="18" />
+                    </g>
+                    {/* Chip body */}
+                    <rect x="-34" y="-34" width="68" height="68" rx="10" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="3" />
+                    {/* Padlock sealed inside chip */}
+                    <path d="M-11 -4 V-12 A11 11 0 0 1 11 -12 V-4" fill="none" stroke="var(--sb-mint)" stroke-width="3.5" stroke-linecap="round" />
+                    <rect x="-16" y="-4" width="32" height="24" rx="5" fill="var(--sb-accent)" />
+                    <circle cx="0" cy="6" r="3" fill="#ffffff" />
+                    <line x1="0" y1="9" x2="0" y2="14" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" />
+                  </g>
+                  <text x="106" y="248" text-anchor="middle" class="lbl-strong-sm">{scene.labels.privateKey}</text>
+                </g>
+
+                {/* Top right: Thief trying to steal/copy key out -> blocked by red shield wall */}
+                <g transform="translate(362, 66)">
+                  <rect x="0" y="0" width="350" height="106" rx="16" fill="var(--sb-danger-soft)" stroke="var(--sb-danger)" stroke-width="2" />
+                  {/* Red dashed pull attempt */}
+                  <path d="M-30 53 H44" stroke="var(--sb-danger)" stroke-width="3" stroke-dasharray="6 5" />
+                  <line x1="52" y1="26" x2="52" y2="80" stroke="var(--sb-danger)" stroke-width="4" stroke-linecap="round" />
+                  <circle cx="96" cy="53" r="22" fill="var(--sb-danger)" />
+                  <path d="M87 44 L105 62 M105 44 L87 62" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" />
+                  <text x="136" y="47" class="lbl-danger">{scene.labels.cannotCopy}</text>
+                  <text x="136" y="72" class="lbl-muted">{scene.labels.staysInside}</text>
+                </g>
+
+                {/* Bottom right: Allowed output — clean stamped paper */}
+                <g transform="translate(362, 206)">
+                  <rect x="0" y="0" width="350" height="128" rx="16" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                  <path d="M-30 64 H36" stroke="var(--sb-accent)" stroke-width="3" />
+                  <polygon points="36,56 52,64 36,72" fill="var(--sb-accent)" />
+                  {/* Document with unique chip-generated signature code */}
+                  <g transform="translate(50, 22)">
+                    <rect x="0" y="0" width="76" height="84" rx="8" fill="var(--sb-paper)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                    <line x1="12" y1="20" x2="64" y2="20" stroke="var(--sb-line-strong)" stroke-width="3" stroke-linecap="round" />
+                    <line x1="12" y1="34" x2="52" y2="34" stroke="var(--sb-line)" stroke-width="3" stroke-linecap="round" />
+                    <rect x="10" y="48" width="56" height="24" rx="5" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="1.8" />
+                    <text x="38" y="64" text-anchor="middle" class="lbl-code-badge">7A3F</text>
+                  </g>
+                  <text x="140" y="56" class="lbl-strong-sm">{scene.labels.canStamp}</text>
+                  <text x="140" y="82" class="lbl-muted-sm">{scene.labels.publicPrint}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 3: Bouncer writes a fresh random sticky note #8492 (valid 5 min, 1 use) */}
+            {scene.id === 'challenge' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+                <rect x="0" y="314" width="760" height="86" fill="var(--sb-floor)" />
+                <line x1="0" y1="314" x2="760" y2="314" stroke="var(--sb-line)" stroke-width="2" />
+
+                {/* Reception desk */}
+                <rect x="448" y="226" width="166" height="88" rx="8" fill="var(--sb-wall)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                <rect x="438" y="218" width="186" height="14" rx="5" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" />
+
+                {/* Shadows */}
+                <ellipse cx="164" cy="322" rx="44" ry="8" fill="var(--sb-shadow)" />
+
+                {/* Member waiting on left */}
+                <g transform="translate(164, 198)">
+                  <rect x="-18" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <rect x="4" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <path d="M-28 2 C-28 -14 28 -14 28 2 L32 74 H-32 Z" fill="var(--sb-accent)" />
+                  <polygon points="-8,-10 8,-10 0,10" fill="var(--sb-surface)" />
+                  <circle cx="0" cy="-34" r="24" fill="var(--sb-skin)" />
+                  <path d="M-24 -38 C-24 -64 24 -64 24 -38 C16 -46 -16 -46 -24 -38 Z" fill="var(--sb-hair)" />
+                  <circle cx="-6" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <circle cx="9" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <path d="M-5 -21 Q2 -16 9 -21" fill="none" stroke="var(--sb-hair)" stroke-width="2.2" stroke-linecap="round" />
+                </g>
+                <text x="164" y="356" text-anchor="middle" class="lbl-accent">{scene.labels.member}</text>
+
+                {/* Guard behind desk */}
+                <g transform="translate(530, 174)">
+                  <path d="M-33 0 C-33 -16 33 -16 33 0 L35 44 H-35 Z" fill="var(--sb-uniform)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <path d="M12 12 L22 15 V23 C22 29 17 33 12 35 C7 33 2 29 2 23 V15 Z" fill="var(--sb-accent)" />
+                  <circle cx="0" cy="-35" r="24" fill="var(--sb-skin)" />
+                  <path d="M-27 -46 L27 -46 L22 -64 H-22 Z" fill="var(--sb-uniform)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <rect x="-30" y="-48" width="60" height="7" rx="3.5" fill="var(--sb-uniform-dark)" />
+                  <circle cx="-8" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <circle cx="7" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <path d="M-6 -21 Q0 -17 6 -21" fill="none" stroke="var(--sb-hair)" stroke-width="2.2" stroke-linecap="round" />
+                </g>
+                <text x="530" y="356" text-anchor="middle" class="lbl-muted">{scene.labels.guard}</text>
+
+                {/* Big crisp yellow/mint sticky note handed across center */}
+                <g transform="translate(262, 66)">
+                  <rect x="0" y="0" width="212" height="122" rx="14" fill="var(--sb-note)" stroke="var(--sb-accent)" stroke-width="3" />
+                  <text x="106" y="34" text-anchor="middle" class="lbl-note-label">{scene.labels.noteTitle}</text>
+                  <text x="106" y="76" text-anchor="middle" class="lbl-big-code">#8492</text>
+                  <text x="106" y="106" text-anchor="middle" class="lbl-note-sub">{scene.labels.noteRule}</text>
+                </g>
+                {/* Arrow from guard to member */}
+                <path d="M474 148 H496" stroke="var(--sb-accent)" stroke-width="2.5" stroke-dasharray="5 4" />
+                <path d="M262 148 H218" stroke="var(--sb-accent)" stroke-width="3" />
+                <polygon points="218,140 202,148 218,156" fill="var(--sb-accent)" />
+
+                {/* Trash bin on far right with old expired note */}
+                <g transform="translate(652, 248)">
+                  <polygon points="6,14 64,14 56,66 14,66" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <line x1="2" y1="14" x2="68" y2="14" stroke="var(--sb-line-strong)" stroke-width="3" stroke-linecap="round" />
+                  {/* Crumpled old slip */}
+                  <rect x="16" y="-12" width="38" height="24" rx="4" fill="var(--sb-paper)" stroke="var(--sb-danger)" stroke-width="1.5" transform="rotate(-12 35 0)" />
+                  <path d="M22 -8 L48 8 M48 -8 L22 8" stroke="var(--sb-danger)" stroke-width="2" />
+                  <text x="35" y="92" text-anchor="middle" class="lbl-tiny-danger">{scene.labels.oldSlip}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 4: Official Government/Notary Office (Apple / Google) stamps official Certificate */}
+            {scene.id === 'notary' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+                {/* Classical office wall & pillars */}
+                <rect x="170" y="34" width="420" height="280" rx="12" fill="var(--sb-wall)" stroke="var(--sb-line)" stroke-width="2" />
+                <rect x="190" y="96" width="24" height="218" fill="var(--sb-surface)" stroke="var(--sb-line)" stroke-width="1.5" />
+                <rect x="546" y="96" width="24" height="218" fill="var(--sb-surface)" stroke="var(--sb-line)" stroke-width="1.5" />
+                {/* Header pediment */}
+                <polygon points="154,84 380,22 606,84" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2.5" />
+                <rect x="192" y="54" width="376" height="34" rx="7" fill="var(--sb-accent)" />
+                <text x="380" y="76" text-anchor="middle" class="lbl-white">{scene.labels.office}</text>
+
+                {/* Floor */}
+                <rect x="0" y="314" width="760" height="86" fill="var(--sb-floor)" />
+                <line x1="0" y1="314" x2="760" y2="314" stroke="var(--sb-line)" stroke-width="2" />
+
+                {/* Left: Member holding phone + note #8492 */}
+                <g transform="translate(106, 198)">
+                  <rect x="-18" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <rect x="4" y="68" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <path d="M-28 2 C-28 -14 28 -14 28 2 L32 74 H-32 Z" fill="var(--sb-accent)" />
+                  <circle cx="0" cy="-34" r="24" fill="var(--sb-skin)" />
+                  <path d="M-24 -38 C-24 -64 24 -64 24 -38 C16 -46 -16 -46 -24 -38 Z" fill="var(--sb-hair)" />
+                  <circle cx="-6" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <circle cx="9" cy="-33" r="2.5" fill="var(--sb-hair)" />
+                  <path d="M-5 -21 Q2 -16 9 -21" fill="none" stroke="var(--sb-hair)" stroke-width="2.2" stroke-linecap="round" />
+                  {/* Small phone in hand */}
+                  <rect x="30" y="10" width="24" height="38" rx="5" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="2" />
+                </g>
+
+                {/* Center: Officer stamping a big Certificate on the counter */}
+                <g transform="translate(380, 152)">
+                  <path d="M-32 10 C-32 -8 32 -8 32 10 L36 68 H-36 Z" fill="var(--sb-uniform)" stroke="var(--sb-line-strong)" stroke-width="2" />
+                  <circle cx="0" cy="-24" r="22" fill="var(--sb-skin)" />
+                  <path d="M-22 -28 C-22 -52 22 -52 22 -28 C12 -36 -12 -36 -22 -28 Z" fill="var(--sb-hair)" />
+                  {/* Glasses */}
+                  <rect x="-15" y="-29" width="12" height="9" rx="3" fill="none" stroke="var(--sb-hair)" stroke-width="2" />
+                  <rect x="3" y="-29" width="12" height="9" rx="3" fill="none" stroke="var(--sb-hair)" stroke-width="2" />
+                  <line x1="-3" y1="-25" x2="3" y2="-25" stroke="var(--sb-hair)" stroke-width="2" />
+                  <path d="M-5 -12 Q0 -8 5 -12" fill="none" stroke="var(--sb-hair)" stroke-width="2" stroke-linecap="round" />
+                </g>
+
+                {/* Official counter */}
+                <rect x="220" y="218" width="320" height="96" rx="8" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" />
+
+                {/* Certificate Parchment on counter (wide enough for seal + text) */}
+                <g transform="translate(242, 186)">
+                  <rect x="0" y="0" width="276" height="114" rx="10" fill="var(--sb-paper)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                  <text x="18" y="28" class="lbl-paper-title">{scene.labels.certTitle}</text>
+                  <text x="18" y="52" class="lbl-paper-row">{scene.labels.certApp}</text>
+                  <text x="18" y="74" class="lbl-paper-row">{scene.labels.certKey}</text>
+                  <text x="18" y="96" class="lbl-paper-accent">{scene.labels.certCode}</text>
+                  {/* Official Wax Ribbon Seal */}
+                  <g transform="translate(236, 70)">
+                    <path d="M-8 14 L-12 40 L0 32 L12 40 L8 14" fill="var(--sb-accent)" />
+                    <circle cx="0" cy="0" r="20" fill="var(--sb-accent)" stroke="var(--sb-mint)" stroke-width="2.5" />
+                    <path d="M-8 0 L-2 6 L10 -7" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                  </g>
+                </g>
+
+                {/* Label underneath */}
+                <text x="380" y="356" text-anchor="middle" class="lbl-accent">{scene.labels.sealNote}</text>
+              </svg>
+            )}
+
+            {/* SCENE 5: Bouncer compares Certificate Seal to Framed Master Seal on the wall & issues 1-hour Wristband */}
+            {scene.id === 'pass' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+
+                {/* Left wall: Framed Master Seal pinned on the bouncer's wall */}
+                <g transform="translate(56, 38)">
+                  <rect x="0" y="0" width="234" height="164" rx="12" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="3" />
+                  <rect x="12" y="12" width="210" height="140" rx="6" fill="var(--sb-accent-soft)" stroke="var(--sb-line)" stroke-width="1.5" />
+                  {/* Nail at top */}
+                  <circle cx="117" cy="-8" r="5" fill="var(--sb-line-strong)" />
+                  <line x1="88" y1="0" x2="117" y2="-8" stroke="var(--sb-line-strong)" stroke-width="1.5" />
+                  <line x1="146" y1="0" x2="117" y2="-8" stroke="var(--sb-line-strong)" stroke-width="1.5" />
+                  <text x="117" y="40" text-anchor="middle" class="lbl-accent-sm">{scene.labels.wallSeal}</text>
+                  <circle cx="117" cy="92" r="28" fill="var(--sb-accent)" stroke="var(--sb-mint)" stroke-width="3" />
+                  <path d="M105 92 L113 100 L129 83" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+                  <text x="117" y="140" text-anchor="middle" class="lbl-muted">{scene.labels.builtIn}</text>
+                </g>
+
+                {/* Bottom left: Incoming Certificate held up for comparison */}
+                <g transform="translate(56, 232)">
+                  <rect x="0" y="0" width="234" height="122" rx="12" fill="var(--sb-paper)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                  <text x="20" y="34" class="lbl-paper-title">{scene.labels.certIn}</text>
+                  <text x="20" y="62" class="lbl-paper-row">#8492</text>
+                  <circle cx="188" cy="64" r="24" fill="var(--sb-accent)" stroke="var(--sb-mint)" stroke-width="2.5" />
+                  <path d="M178 64 L185 71 L198 57" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                </g>
+
+                {/* Center: Match checkmark connecting Wall Seal & Certificate */}
+                <path d="M292 120 H364 V200" fill="none" stroke="var(--sb-accent)" stroke-width="3" />
+                <path d="M292 292 H364 V200" fill="none" stroke="var(--sb-accent)" stroke-width="3" />
+                <circle cx="364" cy="200" r="28" fill="var(--sb-accent)" />
+                <path d="M352 200 L361 209 L378 190" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M394 200 H448" stroke="var(--sb-accent)" stroke-width="3" />
+                <polygon points="448,192 464,200 448,208" fill="var(--sb-accent)" />
+
+                {/* Right: 1-Hour VIP Wristband with fingerprint printed on it */}
+                <g transform="translate(462, 86)">
+                  <rect x="0" y="0" width="262" height="228" rx="20" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="3" />
+                  {/* Wristband strap visual */}
+                  <rect x="16" y="32" width="230" height="84" rx="14" fill="var(--sb-accent)" />
+                  <rect x="26" y="44" width="148" height="60" rx="8" fill="var(--sb-paper)" />
+                  <text x="100" y="68" text-anchor="middle" class="lbl-paper-title">{scene.labels.wristband}</text>
+                  <text x="100" y="92" text-anchor="middle" class="lbl-paper-accent">{scene.labels.validHour}</text>
+                  {/* Public verifier badge on the 1-hour pass (read-only check key, cannot sign) */}
+                  <circle cx="212" cy="74" r="22" fill="var(--sb-accent-soft)" stroke="var(--sb-mint)" stroke-width="2" />
+                  <g transform="translate(212, 74)">
+                    <rect x="-10" y="-10" width="20" height="20" rx="4" fill="none" stroke="var(--sb-mint)" stroke-width="2" />
+                    <path d="M-5 0 L-1 4 L6 -4" fill="none" stroke="var(--sb-mint)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </g>
+                  <text x="131" y="158" text-anchor="middle" class="lbl-strong-sm">{scene.labels.printsOnBand}</text>
+                  <text x="131" y="186" text-anchor="middle" class="lbl-muted">{scene.labels.publicSaved}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 6: Ordering at the counter — Wristband + Fresh Thumbprint on Order Slip -> Instant OK */}
+            {scene.id === 'entry' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+
+                {/* Top left: Member's Wristband */}
+                <g transform="translate(46, 52)">
+                  <rect x="0" y="0" width="268" height="114" rx="16" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                  <rect x="18" y="24" width="232" height="66" rx="12" fill="var(--sb-accent)" />
+                  <text x="100" y="54" text-anchor="middle" class="lbl-white">{scene.labels.wristband}</text>
+                  <text x="100" y="76" text-anchor="middle" class="lbl-white-sub">{scene.labels.hasPrint}</text>
+                  <circle cx="212" cy="57" r="22" fill="var(--sb-accent-soft)" stroke="var(--sb-mint)" stroke-width="2" />
+                  <g transform="translate(212, 57)">
+                    <rect x="-10" y="-10" width="20" height="20" rx="4" fill="none" stroke="var(--sb-mint)" stroke-width="2" />
+                    <path d="M-5 0 L-1 4 L6 -4" fill="none" stroke="var(--sb-mint)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </g>
+                </g>
+
+                {/* Bottom left: Order Slip signed with a unique chip code */}
+                <g transform="translate(46, 198)">
+                  <rect x="0" y="0" width="268" height="148" rx="16" fill="var(--sb-paper)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                  <text x="22" y="36" class="lbl-paper-title">{scene.labels.orderTitle}</text>
+                  <text x="22" y="68" class="lbl-paper-row">{scene.labels.orderItem}</text>
+                  <text x="22" y="96" class="lbl-paper-muted">{scene.labels.orderMeta}</text>
+                  <text x="22" y="128" class="lbl-paper-accent">{scene.labels.freshThumb}</text>
+                  <rect x="176" y="106" width="76" height="28" rx="6" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="2" />
+                  <text x="214" y="125" text-anchor="middle" class="lbl-code-badge">SIG:7A3F</text>
+                </g>
+
+                {/* Matching lines */}
+                <path d="M316 109 H394 V200" fill="none" stroke="var(--sb-accent)" stroke-width="3" />
+                <path d="M316 272 H394 V200" fill="none" stroke="var(--sb-accent)" stroke-width="3" />
+                <path d="M394 200 H448" stroke="var(--sb-accent)" stroke-width="3" />
+                <polygon points="448,192 464,200 448,208" fill="var(--sb-accent)" />
+
+                {/* Right: Instant Green Entry */}
+                <g transform="translate(464, 72)">
+                  <rect x="0" y="0" width="260" height="256" rx="20" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="3" />
+                  <circle cx="130" cy="86" r="40" fill="var(--sb-accent)" />
+                  <path d="M112 86 L125 99 L150 72" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+                  <text x="130" y="164" text-anchor="middle" class="lbl-strong-lg">{scene.labels.allowed}</text>
+                  <text x="130" y="196" text-anchor="middle" class="lbl-accent-sm">{scene.labels.matchInstant}</text>
+                  <text x="130" y="224" text-anchor="middle" class="lbl-muted-sm">{scene.labels.noCalls}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 7: Thief steals wristband or alters "$5 -> $500" -> Caught immediately! */}
+            {scene.id === 'thief' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+
+                {/* Sneaky thief silhouette on far left */}
+                <g transform="translate(96, 206)">
+                  <rect x="-18" y="64" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <rect x="4" y="64" width="14" height="50" rx="6" fill="var(--sb-pants)" />
+                  <path d="M-29 2 C-29 -14 29 -14 29 2 L33 70 H-33 Z" fill="var(--sb-danger)" />
+                  <path d="M-29 -28 C-30 -66 30 -66 29 -28 L26 -4 H-26 Z" fill="var(--sb-danger)" />
+                  <circle cx="0" cy="-31" r="20" fill="var(--sb-skin)" />
+                  <rect x="-16" y="-38" width="14" height="9" rx="3" fill="#181c20" />
+                  <rect x="2" y="-38" width="14" height="9" rx="3" fill="#181c20" />
+                  <line x1="-2" y1="-34" x2="2" y2="-34" stroke="#181c20" stroke-width="2" />
+                </g>
+
+                {/* Stolen wristband (top middle) */}
+                <g transform="translate(178, 52)">
+                  <rect x="0" y="0" width="222" height="106" rx="14" fill="var(--sb-surface)" stroke="var(--sb-danger)" stroke-width="2.5" stroke-dasharray="6 4" />
+                  <text x="111" y="42" text-anchor="middle" class="lbl-danger">{scene.labels.stolenBand}</text>
+                  <text x="111" y="74" text-anchor="middle" class="lbl-muted">{scene.labels.needsFinger}</text>
+                </g>
+
+                {/* Tampered order slip ($5 crossed out -> $500) */}
+                <g transform="translate(178, 194)">
+                  <rect x="0" y="0" width="222" height="150" rx="14" fill="var(--sb-paper)" stroke="var(--sb-danger)" stroke-width="2.5" />
+                  <text x="20" y="36" class="lbl-paper-danger">{scene.labels.tampered}</text>
+                  <text x="20" y="72" class="lbl-paper-strike">$5</text>
+                  <line x1="16" y1="65" x2="46" y2="65" stroke="var(--sb-danger)" stroke-width="2.5" />
+                  <text x="58" y="72" class="lbl-paper-danger">→ $500</text>
+                  <text x="20" y="98" class="lbl-paper-muted">{scene.labels.fakePrint}</text>
+                  {/* Invalid / missing chip signature badge cleanly below */}
+                  <rect x="20" y="110" width="84" height="28" rx="6" fill="var(--sb-danger-soft)" stroke="var(--sb-danger)" stroke-width="2" stroke-dasharray="4 3" />
+                  <text x="62" y="129" text-anchor="middle" class="lbl-code-bad">SIG: ???</text>
+                </g>
+
+                {/* Arrows into big red REJECTED box */}
+                <path d="M402 105 H444 V200" fill="none" stroke="var(--sb-danger)" stroke-width="3" />
+                <path d="M402 269 H444 V200" fill="none" stroke="var(--sb-danger)" stroke-width="3" />
+                <path d="M444 200 H482" stroke="var(--sb-danger)" stroke-width="3" />
+                <polygon points="482,192 498,200 482,208" fill="var(--sb-danger)" />
+
+                {/* Big Red REJECTED Barrier */}
+                <g transform="translate(508, 72)">
+                  <rect x="0" y="0" width="214" height="256" rx="20" fill="var(--sb-danger-soft)" stroke="var(--sb-danger)" stroke-width="3" />
+                  <circle cx="107" cy="86" r="40" fill="var(--sb-danger)" />
+                  <path d="M91 70 L123 102 M123 70 L91 102" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" />
+                  <text x="107" y="164" text-anchor="middle" class="lbl-danger-lg">{scene.labels.rejected}</text>
+                  <text x="107" y="196" text-anchor="middle" class="lbl-muted">{scene.labels.mismatch}</text>
+                  <text x="107" y="222" text-anchor="middle" class="lbl-tiny-danger">{scene.labels.noFinger}</text>
+                </g>
+              </svg>
+            )}
+
+            {/* SCENE 8: 1 hour later — Quick wristband renewal right at the door without visiting the Office */}
+            {scene.id === 'refresh' && (
+              <svg viewBox="0 0 760 400" role="img" aria-label={scene.title}>
+                <rect width="760" height="400" fill="var(--sb-bg)" />
+
+                {/* Distant Government Office dimmed at the top — untouched! */}
+                <g opacity="0.45" transform="translate(230, 26)">
+                  <rect x="0" y="0" width="300" height="58" rx="12" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2" stroke-dasharray="6 4" />
+                  <text x="150" y="34" text-anchor="middle" class="lbl-muted">{scene.labels.officeIdle}</text>
+                </g>
+
+                {/* Left: Expired band + pressing fresh thumbprint at door */}
+                <g transform="translate(54, 124)">
+                  <rect x="0" y="0" width="234" height="218" rx="18" fill="var(--sb-surface)" stroke="var(--sb-line-strong)" stroke-width="2.5" />
+                  <rect x="14" y="24" width="206" height="42" rx="10" fill="var(--sb-floor)" stroke="var(--sb-line-strong)" stroke-width="1.5" stroke-dasharray="4 3" />
+                  <text x="117" y="50" text-anchor="middle" class="lbl-muted-sm">{scene.labels.expiredBand}</text>
+                  {/* Chip signing a fresh code right at the door */}
+                  <g transform="translate(117, 126)">
+                    <rect x="-26" y="-26" width="52" height="52" rx="10" fill="var(--sb-accent-soft)" stroke="var(--sb-accent)" stroke-width="2.5" />
+                    <path d="M-9 -2 V-9 A9 9 0 0 1 9 -9 V-2" fill="none" stroke="var(--sb-mint)" stroke-width="2.8" stroke-linecap="round" />
+                    <rect x="-13" y="-2" width="26" height="19" rx="4" fill="var(--sb-accent)" />
+                    <circle cx="0" cy="6" r="2.5" fill="#ffffff" />
+                  </g>
+                  <text x="117" y="190" text-anchor="middle" class="lbl-accent-sm">{scene.labels.stampDoor}</text>
+                </g>
+
+                {/* Direct renewal arrow */}
+                <path d="M292 232 H452" stroke="var(--sb-accent)" stroke-width="3.5" />
+                <polygon points="452,223 470,232 452,241" fill="var(--sb-accent)" />
+                <text x="380" y="214" text-anchor="middle" class="lbl-accent-sm">{scene.labels.directCheck}</text>
+
+                {/* Right: Brand-new 1-hour Wristband */}
+                <g transform="translate(476, 124)">
+                  <rect x="0" y="0" width="234" height="218" rx="18" fill="var(--sb-surface)" stroke="var(--sb-accent)" stroke-width="3" />
+                  <rect x="20" y="34" width="194" height="72" rx="14" fill="var(--sb-accent)" />
+                  <text x="117" y="66" text-anchor="middle" class="lbl-white">{scene.labels.newBand}</text>
+                  <text x="117" y="90" text-anchor="middle" class="lbl-white-sub">{scene.labels.freshHour}</text>
+                  <text x="117" y="152" text-anchor="middle" class="lbl-strong">{scene.labels.fastFree}</text>
+                  <text x="117" y="182" text-anchor="middle" class="lbl-muted">{scene.labels.noQuota}</text>
+                </g>
+              </svg>
+            )}
+          </div>
+
+          <div class="caption-bar">
+            <div class="meta-row">
+              <span class="step-pill">
+                {index + 1} / {scenes.length}
+              </span>
+              <span class="tech-tag">{scene.tag}</span>
+            </div>
+            <h2 class="scene-title">{scene.title}</h2>
+            <p class="scene-caption">{scene.caption}</p>
+          </div>
+        </section>
+      ))
+    }
+
+    <div class="controls">
+      <button type="button" class="nav-btn" data-prev disabled>
+        <Icon name="left-arrow" size="1rem" />
+        <span>{prevLabel}</span>
+      </button>
+
+      <div class="dots" role="tablist" aria-label="Story scenes">
+        {
+          scenes.map((scene, index) => (
+            <button
+              type="button"
+              class="dot"
+              data-dot={index}
+              aria-label={`${index + 1}. ${scene.title}`}
+              aria-current={index === 0 ? 'step' : undefined}
+            />
+          ))
+        }
+      </div>
+
+      <button type="button" class="nav-btn primary" data-next>
+        <span>{nextLabel}</span>
+        <Icon name="right-arrow" size="1rem" />
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>('[data-story-viewer]')) {
+    const slides = [...root.querySelectorAll<HTMLElement>('[data-slide]')];
+    const dots = [...root.querySelectorAll<HTMLButtonElement>('[data-dot]')];
+    const prevBtn = root.querySelector<HTMLButtonElement>('[data-prev]');
+    const nextBtn = root.querySelector<HTMLButtonElement>('[data-next]');
+    if (!prevBtn || !nextBtn || slides.length === 0) continue;
+
+    let current = 0;
+
+    const render = (nextIndex: number) => {
+      current = Math.max(0, Math.min(slides.length - 1, nextIndex));
+      slides.forEach((slide, i) => {
+        slide.hidden = i !== current;
+      });
+      dots.forEach((dot, i) => {
+        if (i === current) dot.setAttribute('aria-current', 'step');
+        else dot.removeAttribute('aria-current');
+      });
+      prevBtn.disabled = current === 0;
+      nextBtn.disabled = current === slides.length - 1;
+    };
+
+    prevBtn.addEventListener('click', () => render(current - 1));
+    nextBtn.addEventListener('click', () => render(current + 1));
+    dots.forEach((dot, i) => dot.addEventListener('click', () => render(i)));
+
+    window.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (e.key === 'ArrowRight') render(current + 1);
+      if (e.key === 'ArrowLeft') render(current - 1);
+    });
+  }
+</script>
+
+<style>
+  .story-viewer {
+    --sb-bg-top: #10171a;
+    --sb-bg: #141c20;
+    --sb-floor: #0e1417;
+    --sb-wall: #1a2429;
+    --sb-surface: #1d282e;
+    --sb-paper: #f6f9f7;
+    --sb-note: #fef7d8;
+    --sb-skin: #f2c9a8;
+    --sb-hair: #222b30;
+    --sb-pants: #2b3840;
+    --sb-uniform: #26353d;
+    --sb-uniform-dark: #182228;
+    --sb-shadow: rgba(0, 0, 0, 0.32);
+    --sb-line: #2d3c44;
+    --sb-line-strong: #4a606b;
+    --sb-ink: #edf3f5;
+    --sb-muted: #98abb4;
+    --sb-accent: #069669;
+    --sb-mint: #6de4b4;
+    --sb-accent-soft: #0c3125;
+    --sb-danger: #ef5350;
+    --sb-danger-soft: #38181c;
+
+    max-width: 52rem;
+    margin: 1.25rem auto 2rem;
+  }
+
+  :global(:root[data-theme='light']) .story-viewer {
+    --sb-bg-top: #edf5f1;
+    --sb-bg: #f6faf8;
+    --sb-floor: #e5efe9;
+    --sb-wall: #eaf3ee;
+    --sb-surface: #ffffff;
+    --sb-paper: #ffffff;
+    --sb-note: #fff8d6;
+    --sb-skin: #f2c7a2;
+    --sb-hair: #23302b;
+    --sb-pants: #3b4d46;
+    --sb-uniform: #2f433b;
+    --sb-uniform-dark: #1e2c26;
+    --sb-shadow: rgba(20, 45, 34, 0.12);
+    --sb-line: #cfe0d8;
+    --sb-line-strong: #7fa092;
+    --sb-ink: #16231e;
+    --sb-muted: #4b6158;
+    --sb-accent: #057a55;
+    --sb-mint: #6de4b4;
+    --sb-accent-soft: #def5ec;
+    --sb-danger: #c62828;
+    --sb-danger-soft: #fdecec;
+  }
+
+  .stage-card {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.875rem;
+    overflow: hidden;
+    background: var(--sl-color-bg-nav);
+    box-shadow: var(--sl-shadow-md);
+  }
+
+  .artwork {
+    border-bottom: 1px solid var(--sl-color-gray-5);
+    line-height: 0;
+  }
+
+  .artwork svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    font-family: var(--sl-font);
+  }
+
+  /* SVG Typography */
+  .artwork :global(.lbl-strong) {
+    fill: var(--sb-ink);
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-strong-sm) {
+    fill: var(--sb-ink);
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-strong-lg) {
+    fill: var(--sb-ink);
+    font-size: 20px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-muted) {
+    fill: var(--sb-muted);
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .artwork :global(.lbl-muted-sm) {
+    fill: var(--sb-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .artwork :global(.lbl-accent) {
+    fill: var(--sb-mint);
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-accent-sm) {
+    fill: var(--sb-mint);
+    font-size: 13px;
+    font-weight: 700;
+  }
+  :global(:root[data-theme='light']) .artwork :global(.lbl-accent),
+  :global(:root[data-theme='light']) .artwork :global(.lbl-accent-sm) {
+    fill: var(--sb-accent);
+  }
+  .artwork :global(.lbl-danger) {
+    fill: var(--sb-danger);
+    font-size: 14.5px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-danger-lg) {
+    fill: var(--sb-danger);
+    font-size: 19px;
+    font-weight: 800;
+  }
+  .artwork :global(.lbl-tiny-danger) {
+    fill: var(--sb-danger);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .artwork :global(.lbl-white) {
+    fill: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-white-sub) {
+    fill: #d9f8ec;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .artwork :global(.lbl-ticket) {
+    fill: #04593e;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .artwork :global(.lbl-ticket-red) {
+    fill: #b71c1c;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .artwork :global(.lbl-note-label) {
+    fill: #5c4b14;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-big-code) {
+    fill: #1b241f;
+    font-size: 34px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+  .artwork :global(.lbl-note-sub) {
+    fill: #057a55;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-paper-title) {
+    fill: #16231e;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-paper-row) {
+    fill: #2c4038;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .artwork :global(.lbl-paper-muted) {
+    fill: #536b61;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .artwork :global(.lbl-paper-accent) {
+    fill: #057a55;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-paper-danger) {
+    fill: #c62828;
+    font-size: 16px;
+    font-weight: 800;
+  }
+  .artwork :global(.lbl-paper-strike) {
+    fill: #6a7d75;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .artwork :global(.lbl-code-badge) {
+    fill: var(--sb-mint);
+    font-family: var(--sl-font-mono);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  :global(:root[data-theme='light']) .artwork :global(.lbl-code-badge) {
+    fill: var(--sb-accent);
+  }
+  .artwork :global(.lbl-code-bad) {
+    fill: var(--sb-danger);
+    font-family: var(--sl-font-mono);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  /* Caption bar */
+  .caption-bar {
+    padding: 1.25rem 1.5rem 1rem;
+  }
+
+  .meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.5rem;
+  }
+
+  .step-pill {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--sl-color-text-accent);
+  }
+
+  .tech-tag {
+    font-family: var(--sl-font-mono);
+    font-size: 0.78rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  .scene-title {
+    margin: 0 0 0.45rem;
+    font-size: 1.25rem;
+    line-height: 1.3;
+    color: var(--sl-color-white);
+  }
+
+  .scene-caption {
+    margin: 0;
+    font-size: 0.98rem;
+    line-height: 1.6;
+    color: var(--sl-color-gray-2);
+  }
+
+  /* Controls: Back — dots — Next */
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.9rem 1.5rem 1.15rem;
+    border-top: 1px solid var(--sl-color-gray-6);
+  }
+
+  .nav-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+  }
+
+  .nav-btn:hover:not(:disabled) {
+    border-color: var(--sl-color-gray-2);
+  }
+
+  .nav-btn.primary:not(:disabled) {
+    border-color: var(--sl-color-accent);
+    background: var(--sl-color-accent);
+    color: #ffffff;
+  }
+
+  .nav-btn.primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .nav-btn:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .dots {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .dot {
+    width: 0.55rem;
+    height: 0.55rem;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: var(--sl-color-gray-5);
+    cursor: pointer;
+    transition: width 0.18s ease, background-color 0.18s ease;
+  }
+
+  .dot[aria-current='step'] {
+    width: 1.5rem;
+    background: var(--sl-color-accent);
+  }
+
+  @media (max-width: 540px) {
+    .caption-bar {
+      padding: 1rem 1rem 0.75rem;
+    }
+    .controls {
+      padding: 0.75rem 1rem 1rem;
+    }
+    .dots {
+      display: none;
+    }
+  }
+</style>

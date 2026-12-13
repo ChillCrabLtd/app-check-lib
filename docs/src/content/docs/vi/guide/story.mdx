@@ -1,0 +1,143 @@
+---
+title: Câu chuyện thực tế
+description: Xem từng cảnh minh họa để hiểu ngay cách App Check hoạt động ngoài đời thật, không cần kiến thức mật mã.
+tableOfContents: false
+---
+
+import StoryBoard from '../../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="Quay lại"
+  nextLabel="Tiếp theo"
+  scenes={[
+    {
+      id: 'impostor',
+      title: 'Thẻ giấy hay mã vạch thì ai cũng photo được',
+      caption:
+        'Hãy tưởng tượng API của bạn là một câu lạc bộ riêng. Nếu bảo vệ chỉ kiểm tra thẻ in mã vạch (API key), bất kỳ kẻ lạ nào cũng chụp ảnh hoặc photo lại thẻ của Minh rồi đi vào. Bảo vệ không thể phân biệt ai là thật.',
+      tag: 'Vì sao API key bị qua mặt',
+      labels: {
+        club: 'CÂU LẠC BỘ (API)',
+        ticket: 'THẺ VIP',
+        copyTicket: 'PHOTO',
+        realMember: 'Minh (app thật)',
+        impostor: 'Kẻ giả mạo (bot)',
+        guard: 'Bảo vệ (backend)',
+        guardAsk: 'Ai mới là người thật?',
+      },
+    },
+    {
+      id: 'ring',
+      title: 'Dùng con chip hàn kín không thể sao chép (như chip thẻ ngân hàng)',
+      caption:
+        'Giống cách ngân hàng bỏ thẻ từ để dùng thẻ chip EMV: điện thoại của Minh tạo một bí mật bên trong con chip hàn kín. Không ai đọc hay nhân bản được ruột chip — mỗi khi đưa tờ giấy vào, con chip tự tính ra một mã xác thực riêng cho đúng tờ giấy đó.',
+      tag: 'Private key trong Secure Enclave / TEE',
+      labels: {
+        chip: 'CHIP HÀN KÍN',
+        privateKey: 'BÍ MẬT TRONG CHIP',
+        cannotCopy: 'Không thể sao chép ruột chip',
+        staysInside: 'Giống chip thẻ ngân hàng EMV',
+        canStamp: 'Sinh mã riêng cho từng đơn',
+        publicPrint: 'Mã công khai chỉ để kiểm tra',
+      },
+    },
+    {
+      id: 'challenge',
+      title: 'Lần đầu tới cửa: bảo vệ đưa một mã số ngẫu nhiên',
+      caption:
+        'Lần đầu Minh tới, bảo vệ chưa từng biết con chip này. Bảo vệ viết một số ngẫu nhiên (#8492) lên tờ note — chỉ có hiệu lực 5 phút và dùng đúng 1 lần — để chặn việc mang giấy cũ từ hôm qua tới dùng lại.',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: 'Minh (app của bạn)',
+        guard: 'Bảo vệ (backend)',
+        noteTitle: 'MÃ DÙNG 1 LẦN',
+        noteRule: 'Hạn 5 phút · 1 lần',
+        oldSlip: 'Giấy cũ hết hạn',
+      },
+    },
+    {
+      id: 'notary',
+      title: 'Hãng sản xuất (Apple / Google) xác nhận con chip thật',
+      caption:
+        'Minh mang mã #8492 tới Apple hoặc Google. Họ kiểm tra đúng là con chip phần cứng thật đang chạy đúng app chính chủ chưa bị sửa, rồi đóng con dấu gốc lên giấy chứng nhận gắn mã kiểm tra công khai của chip với số #8492.',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: 'CƠ QUAN XÁC THỰC (APPLE / GOOGLE)',
+        certTitle: 'Giấy chứng nhận',
+        certApp: 'App: đúng app của bạn',
+        certKey: 'Chip: phần cứng chính hãng',
+        certCode: 'Xác nhận cho mã: #8492',
+        sealNote: 'Đóng bằng Con Dấu Gốc của Apple / Google',
+      },
+    },
+    {
+      id: 'pass',
+      title: 'Bảo vệ so dấu mẫu trên tường và cấp thẻ 1 giờ',
+      caption:
+        'Quay lại câu lạc bộ, bảo vệ đối chiếu dấu trên giấy với Con Dấu Gốc treo sẵn trên tường (cài cứng trong server). Khớp hoàn toàn! Minh nhận thẻ 1 giờ có in sẵn mã kiểm tra công khai — người khác nhìn thấy mã này cũng chỉ kiểm tra được chứ không thể tạo chữ ký.',
+      tag: 'ios/attest · android/* → token X-App-Check',
+      labels: {
+        wallSeal: 'CON DẤU GỐC MẪU',
+        builtIn: 'Cài cứng trong backend',
+        certIn: 'Giấy của Minh',
+        wristband: 'THẺ 1 GIỜ',
+        validHour: 'Hiệu lực 60 phút',
+        printsOnBand: 'Ghi mã kiểm tra công khai',
+        publicSaved: 'Chỉ để soi, không thể ký',
+      },
+    },
+    {
+      id: 'entry',
+      title: 'Mỗi lần gọi món: đưa thẻ và để chip ký mã riêng cho đơn đó',
+      caption:
+        'Suốt 1 giờ đó, Minh không cần liên hệ Apple hay Google nữa. Mỗi đơn hàng ("1 cà phê, $5"), con chip tự tính ra một mã chữ ký riêng (SIG:7A3F) gắn chặt với đúng đơn, đúng giờ, đúng người. Bảo vệ đối chiếu với thẻ trong 1 mili-giây.',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: 'THẺ 1 GIỜ',
+        hasPrint: 'Chứa mã kiểm tra công khai',
+        orderTitle: 'Phiếu gọi món',
+        orderItem: 'POST /orders · $5',
+        orderMeta: 'Người dùng + giờ + nội dung',
+        freshThumb: 'Mã chip ký riêng',
+        allowed: '200 OK',
+        matchInstant: 'Chữ ký hợp lệ!',
+        noCalls: 'Không cần DB hay gọi Apple/Google',
+      },
+    },
+    {
+      id: 'thief',
+      title: 'Kẻ trộm chụp thẻ hoặc sửa $5 thành $500 → bị chặn ngay',
+      caption:
+        'Dù kẻ gian chụp trộm thẻ 1 giờ (chỉ có mã kiểm tra công khai, không ký được!) hay chặn phiếu rồi sửa $5 thành $500, hắn không có con chip vật lý trong máy Minh nên bất khả thi về mặt toán học để tính ra mã chữ ký hợp lệ — bị chặn ngay.',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: 'Thẻ 1 giờ bị chụp trộm',
+        needsFinger: 'Mã kiểm tra không thể ký',
+        tampered: 'Phiếu bị sửa',
+        fakePrint: 'Không tính được mã',
+        rejected: '401 TỪ CHỐI',
+        mismatch: 'Chữ ký sai lệch',
+        noFinger: 'Không có chip vật lý',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1 giờ hay 10 giờ sau quay lại: đổi thẻ mới ngay tại cửa',
+      caption:
+        'Dù Minh quay lại sau 1 giờ hay 10 giờ, bảo vệ vẫn lưu mã kiểm tra của con chip trong sổ suốt 30–90 ngày. Chip chỉ cần ký một mã ngẫu nhiên mới ngay tại cửa là nhận ngay thẻ 1 giờ mới — không cần gọi lại Apple hay Google.',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: 'Không cần gọi Apple / Google (0 lần)',
+        expiredBand: 'Thẻ hết hạn (1h hay 10h sau)',
+        stampDoor: 'Chip ký mã mới ngay tại cửa',
+        directCheck: 'Xác minh trực tiếp',
+        newBand: 'THẺ 1 GIỜ MỚI',
+        freshHour: 'Thêm 60 phút mới',
+        fastFree: 'Nhanh & miễn phí',
+        noQuota: 'Không tốn quota Play / Apple',
+      },
+    },
+  ]}
+/>
+
+Muốn xem cơ chế toán học đằng sau con chip bảo mật và con dấu gốc này? Đọc tiếp [Khóa, chứng chỉ và chuỗi tin cậy](/app-check-lib/vi/guide/cryptography/) hoặc đi thẳng tới [Bắt đầu nhanh](/app-check-lib/vi/guide/getting-started/).

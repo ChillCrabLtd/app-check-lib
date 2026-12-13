@@ -1,0 +1,143 @@
+---
+title: A real-world story
+description: Step through 8 illustrated scenes to understand how App Check works—no cryptography background needed.
+tableOfContents: false
+---
+
+import StoryBoard from '../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="Back"
+  nextLabel="Next"
+  scenes={[
+    {
+      id: 'impostor',
+      title: 'A printed ticket can be photocopied by anyone',
+      caption:
+        'Imagine your API is a private club. If the bouncer only checks a printed barcode ticket (an API key), anyone can photocopy Alex’s ticket and walk right in. The bouncer has no way to tell who is real.',
+      tag: 'Why hardcoded API keys fail',
+      labels: {
+        club: 'PRIVATE CLUB (API)',
+        ticket: 'VIP KEY',
+        copyTicket: 'COPY',
+        realMember: 'Alex (your real app)',
+        impostor: 'Stranger (bot)',
+        guard: 'Bouncer (backend)',
+        guardAsk: 'Which one is real?',
+      },
+    },
+    {
+      id: 'ring',
+      title: 'Use a sealed bank-grade chip that cannot be cloned',
+      caption:
+        'Just like banks replaced swipe stripes with EMV chips, Alex’s phone generates a secret inside a sealed hardware chip. Nobody can read or clone the chip—it only computes a unique one-time code for each document you hand it.',
+      tag: 'Private key in Secure Enclave / TEE',
+      labels: {
+        chip: 'SEALED CHIP',
+        privateKey: 'HARDWARE SECRET',
+        cannotCopy: 'Cannot be cloned or read',
+        staysInside: 'Like an EMV bank chip',
+        canStamp: 'Signs each paper uniquely',
+        publicPrint: 'Public key can only verify',
+      },
+    },
+    {
+      id: 'challenge',
+      title: 'First visit: the bouncer gives a one-time random number',
+      caption:
+        'The first time Alex arrives, the bouncer has never seen Alex’s chip before. The bouncer writes a fresh random number (#8492) on a sticky note—valid 5 minutes, one use only—so nobody can replay yesterday’s proof.',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: 'Alex (your app)',
+        guard: 'Bouncer (backend)',
+        noteTitle: 'ONE-TIME CODE',
+        noteRule: 'Valid 5 min · 1 use',
+        oldSlip: 'Old code',
+      },
+    },
+    {
+      id: 'notary',
+      title: 'The chip maker (Apple / Google) certifies the chip',
+      caption:
+        'Alex brings code #8492 to Apple or Google. They verify that the chip is genuine hardware running your unmodified app, and stamp an official certificate binding the chip’s public check key to code #8492.',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: 'OFFICIAL AUTHORITY (APPLE / GOOGLE)',
+        certTitle: 'Official Certificate',
+        certApp: 'App: your real app',
+        certKey: 'Chip: genuine hardware',
+        certCode: 'Verified for: #8492',
+        sealNote: 'Signed with Apple / Google’s Official Root Seal',
+      },
+    },
+    {
+      id: 'pass',
+      title: 'Bouncer checks the root seal and issues a 1-hour pass',
+      caption:
+        'Back at the club, the bouncer compares the certificate’s seal against the Official Root Seal framed on the wall (hardcoded in your backend). It matches! Alex gets a 1-hour pass carrying the chip’s public check key—which can only verify signatures, never forge them.',
+      tag: 'ios/attest · android/* → X-App-Check token',
+      labels: {
+        wallSeal: 'OFFICIAL ROOT SEAL',
+        builtIn: 'Built into your backend',
+        certIn: 'Alex’s certificate',
+        wristband: '1-HOUR PASS',
+        validHour: 'Valid 60 min',
+        printsOnBand: 'Carries public check key',
+        publicSaved: 'Can verify only, never sign',
+      },
+    },
+    {
+      id: 'entry',
+      title: 'Every order: show the pass and let the chip sign the slip',
+      caption:
+        'For the next hour, Alex never contacts Apple or Google again. For every order ("1 coffee, $5"), Alex’s chip computes a unique code (SIG:7A3F) bound to that exact order, user, and time. The bouncer verifies it against the pass in 1 millisecond.',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: '1-HOUR PASS',
+        hasPrint: 'Holds public check key',
+        orderTitle: 'Order slip',
+        orderItem: 'POST /orders · $5',
+        orderMeta: 'User + time + body',
+        freshThumb: 'Unique chip code',
+        allowed: '200 OK',
+        matchInstant: 'Signature valid!',
+        noCalls: 'No DB · no Apple/Google call',
+      },
+    },
+    {
+      id: 'thief',
+      title: 'A thief steals the pass—or edits $5 to $500—and gets blocked',
+      caption:
+        'Even if a thief copies the 1-hour pass (which only has the public check key!) or edits an order from $5 to $500, they do not have Alex’s physical chip. It is mathematically impossible for them to compute a valid signature code—blocked immediately.',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: 'Copied 1-hour pass',
+        needsFinger: 'Check key cannot sign',
+        tampered: 'Altered order',
+        fakePrint: 'Cannot compute code',
+        rejected: '401 BLOCKED',
+        mismatch: 'Invalid signature',
+        noFinger: 'No physical chip',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1 hour—or 10 hours—later: instant renewal at the door',
+      caption:
+        'Whether Alex comes back after 1 hour or 10 hours, the bouncer still remembers Alex’s chip check key for 30–90 days. Alex’s chip signs a new random number right at the door and receives a fresh 1-hour pass—zero calls to Apple or Google.',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: 'Apple / Google untouched (0 calls)',
+        expiredBand: 'Pass expired (1h or 10h later)',
+        stampDoor: 'Chip signs fresh code at door',
+        directCheck: 'Verified directly',
+        newBand: 'NEW 1-HOUR PASS',
+        freshHour: 'Fresh 60 min',
+        fastFree: 'Fast & free',
+        noQuota: 'No Play / Apple quota used',
+      },
+    },
+  ]}
+/>
+
+Want the cryptographic math behind hardware chips and root seals? Read [Keys, certificates, and trust](/app-check-lib/guide/cryptography/) or jump to [Getting started](/app-check-lib/guide/getting-started/).

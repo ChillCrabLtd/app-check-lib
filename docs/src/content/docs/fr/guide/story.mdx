@@ -1,0 +1,143 @@
+---
+title: Une histoire du quotidien
+description: Parcourez 8 scènes illustrées une par une pour comprendre facilement le fonctionnement d'App Check, sans jargon cryptographique.
+tableOfContents: false
+---
+
+import StoryBoard from '../../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="Précédent"
+  nextLabel="Suivant"
+  scenes={[
+    {
+      id: 'impostor',
+      title: 'Un billet papier ou un code-barres peut être copié par tous',
+      caption:
+        'Imaginez que votre API soit un club privé. Si le videur ne vérifie qu’un billet papier (une clé API), n’importe qui peut le photographier et entrer. Impossible de distinguer le vrai membre d’un imposteur.',
+      tag: 'Pourquoi une clé API fixe ne suffit pas',
+      labels: {
+        club: 'CLUB PRIVÉ (API)',
+        ticket: 'CLÉ VIP',
+        copyTicket: 'COPIE',
+        realMember: 'Alex (vraie app)',
+        impostor: 'Imposteur (bot)',
+        guard: 'Videur (backend)',
+        guardAsk: 'Qui est le vrai ?',
+      },
+    },
+    {
+      id: 'ring',
+      title: 'Utiliser une puce scellée impossible à cloner (comme une carte bancaire)',
+      caption:
+        'Tout comme les banques ont remplacé la bande magnétique par la puce EMV, le téléphone d’Alex garde son secret dans une puce scellée. Impossible de la lire ou de la cloner : elle calcule un code unique pour chaque document soumis.',
+      tag: 'Clé privée dans Secure Enclave / TEE',
+      labels: {
+        chip: 'PUCE SCELLÉE',
+        privateKey: 'SECRET MATÉRIEL',
+        cannotCopy: 'Impossible à lire ou cloner',
+        staysInside: 'Comme une puce bancaire EMV',
+        canStamp: 'Code unique par document',
+        publicPrint: 'La clé publique vérifie seulement',
+      },
+    },
+    {
+      id: 'challenge',
+      title: 'Première visite : le videur donne un numéro unique',
+      caption:
+        'La première fois qu’Alex arrive, le videur ne connaît pas encore cette puce. Il note un numéro aléatoire (#8492) sur un post-it — valable 5 minutes, usage unique — afin d’empêcher de rejouer un ancien papier.',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: 'Alex (votre app)',
+        guard: 'Videur (backend)',
+        noteTitle: 'CODE UNIQUE',
+        noteRule: '5 min · 1 seul usage',
+        oldSlip: 'Ancien papier',
+      },
+    },
+    {
+      id: 'notary',
+      title: 'Le fabricant (Apple / Google) certifie la puce',
+      caption:
+        'Alex présente le code #8492 à Apple ou Google. Ils vérifient que la puce matérielle est authentique et exécute votre application intacte, puis signent un certificat liant la clé publique de contrôle au code #8492.',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: 'AUTORITÉ OFFICIELLE (APPLE / GOOGLE)',
+        certTitle: 'Certificat officiel',
+        certApp: 'App : votre vraie app',
+        certKey: 'Puce : matériel authentique',
+        certCode: 'Validé pour : #8492',
+        sealNote: 'Signé avec le Sceau Racine Apple / Google',
+      },
+    },
+    {
+      id: 'pass',
+      title: 'Le videur vérifie le sceau au mur et remet un pass 1 h',
+      caption:
+        'De retour au club, le videur compare le sceau du certificat au Sceau Racine encadré au mur (intégré au serveur). Tout concorde ! Alex reçoit un pass 1 heure contenant la clé publique de contrôle — qui vérifie uniquement et ne permet jamais de signer.',
+      tag: 'ios/attest · android/* → jeton X-App-Check',
+      labels: {
+        wallSeal: 'SCEAU RACINE OFFICIEL',
+        builtIn: 'Intégré au backend',
+        certIn: 'Certificat d’Alex',
+        wristband: 'PASS 1 HEURE',
+        validHour: 'Valable 60 min',
+        printsOnBand: 'Clé publique de contrôle',
+        publicSaved: 'Vérifie seulement, ne signe pas',
+      },
+    },
+    {
+      id: 'entry',
+      title: 'À chaque commande : pass + code unique calculé par la puce',
+      caption:
+        'Pendant l’heure suivante, Alex ne sollicite plus Apple ni Google. Pour chaque commande (« 1 café, 5 $ »), la puce calcule un code unique (SIG:7A3F) lié au montant, à l’utilisateur et à l’heure. Le videur vérifie en 1 ms.',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: 'PASS 1 HEURE',
+        hasPrint: 'Clé publique de contrôle',
+        orderTitle: 'Bon de commande',
+        orderItem: 'POST /orders · $5',
+        orderMeta: 'Client + heure + contenu',
+        freshThumb: 'Code signé par puce',
+        allowed: '200 OK',
+        matchInstant: 'Signature valide !',
+        noCalls: 'Sans BDD · sans appel externe',
+      },
+    },
+    {
+      id: 'thief',
+      title: 'Un voleur copie le pass ou change 5 $ en 500 $ : bloqué',
+      caption:
+        'Même si un voleur photographie le pass 1 heure (qui ne contient que la clé publique !) ou change 5 $ en 500 $, il ne possède pas la puce physique d’Alex. Il est mathématiquement impossible de produire une signature valide : refus immédiat.',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: 'Pass 1 heure copié',
+        needsFinger: 'La clé publique ne signe pas',
+        tampered: 'Bon modifié',
+        fakePrint: 'Code impossible à forger',
+        rejected: '401 REFUSÉ',
+        mismatch: 'Signature invalide',
+        noFinger: 'Pas de puce physique',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1 heure — ou 10 heures — plus tard : renouvellement à la porte',
+      caption:
+        'Qu’Alex revienne après 1 heure ou 10 heures, le videur garde sa clé de contrôle en mémoire 30 à 90 jours. La puce signe un nouveau numéro directement devant la porte et Alex obtient un nouveau pass 1 heure, gratuitement.',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: 'Aucun appel à Apple / Google (0)',
+        expiredBand: 'Pass expiré (1 h ou 10 h après)',
+        stampDoor: 'La puce signe à la porte',
+        directCheck: 'Vérification directe',
+        newBand: 'NOUVEAU PASS 1 H',
+        freshHour: 'Valable 60 min',
+        fastFree: 'Rapide et gratuit',
+        noQuota: 'Aucun quota Play / Apple',
+      },
+    },
+  ]}
+/>
+
+Envie de découvrir la cryptographie réelle derrière la puce matérielle et les sceaux racines ? Poursuivez avec [Clés, certificats et chaîne de confiance](/app-check-lib/fr/guide/cryptography/) ou passez directement au [Démarrage rapide](/app-check-lib/fr/guide/getting-started/).

@@ -1,0 +1,143 @@
+---
+title: 现实生活故事
+description: 一步一步看懂 8 幅插画场景，无需任何密码学背景即可理解 App Check 的完整原理。
+tableOfContents: false
+---
+
+import StoryBoard from '../../../../components/StoryBoard.astro';
+
+<StoryBoard
+  prevLabel="上一幕"
+  nextLabel="下一幕"
+  scenes={[
+    {
+      id: 'impostor',
+      title: '纸质门票和条码谁都能复印',
+      caption:
+        '把你的 API 想象成一家私人俱乐部。如果门卫只检查一张印好的条码门票（API Key），任何陌生人都能拍照或复印小明的门票混进去，门卫根本分不清谁是真的。',
+      tag: '为什么硬编码 API Key 不可靠',
+      labels: {
+        club: '私人俱乐部 (API)',
+        ticket: 'VIP 门票',
+        copyTicket: '复印件',
+        realMember: '小明（正版应用）',
+        impostor: '冒充者（爬虫）',
+        guard: '门卫（后端）',
+        guardAsk: '到底谁是真的？',
+      },
+    },
+    {
+      id: 'ring',
+      title: '改用无法克隆的密封安全芯片（就像银行 EMV 芯片卡）',
+      caption:
+        '就像银行淘汰磁条卡改用 EMV 芯片一样，小明的手机在密封硬件芯片中生成核心密钥。没人能读取或克隆芯片内部——每传入一份单据，芯片都会为这份单据单独算出一个独一无二的动态签名码。',
+      tag: 'Secure Enclave / TEE 中的私钥',
+      labels: {
+        chip: '密封安全芯片',
+        privateKey: '芯片核心密钥',
+        cannotCopy: '无法读取或克隆',
+        staysInside: '如同银行 EMV 安全芯片',
+        canStamp: '为每份单据生成专属签名',
+        publicPrint: '公开校验码只能验真不能签发',
+      },
+    },
+    {
+      id: 'challenge',
+      title: '首次到访：门卫递出一张一次性随机号码',
+      caption:
+        '小明第一次来时，门卫还不认识这块芯片。门卫在便签纸上写下随机号码 #8492（5 分钟内有效、仅限用一次），防止有人拿昨天的旧证明重复使用。',
+      tag: 'POST /app-check/challenge',
+      labels: {
+        member: '小明（你的应用）',
+        guard: '门卫（后端）',
+        noteTitle: '一次性号码',
+        noteRule: '5 分钟有效 · 仅 1 次',
+        oldSlip: '过期旧纸条',
+      },
+    },
+    {
+      id: 'notary',
+      title: '芯片发证机构（Apple / Google）盖章确认芯片为真',
+      caption:
+        '小明带着号码 #8492 找到 Apple 或 Google。他们核实这确实是正版硬件芯片且运行着未被篡改的应用，随后盖上官方根印章签发证书，将芯片的公开校验码与 #8492 牢牢绑定。',
+      tag: 'Apple App Attest / Google Play / Key Attestation',
+      labels: {
+        office: '官方认证机构 (APPLE / GOOGLE)',
+        certTitle: '官方证明证书',
+        certApp: '应用：你的正版应用',
+        certKey: '芯片：正版安全硬件',
+        certCode: '核验号码：#8492',
+        sealNote: '加盖 Apple / Google 官方根印章',
+      },
+    },
+    {
+      id: 'pass',
+      title: '门卫核对墙上的根印章样本，发给 1 小时通行卡',
+      caption:
+        '回到俱乐部，门卫将证书印章与墙上裱好的官方根印章样本（内置在后端的 Root CA）比对。完全一致！门卫发给小明 1 小时通行卡，上面写着芯片的公开校验码——别人看到也只能校验，绝对无法伪造签名。',
+      tag: 'ios/attest · android/* → X-App-Check 令牌',
+      labels: {
+        wallSeal: '官方根印章样本',
+        builtIn: '内置在你的后端中',
+        certIn: '小明的证明证书',
+        wristband: '1 小时通行卡',
+        validHour: '60 分钟有效',
+        printsOnBand: '附带公开校验码',
+        publicSaved: '仅可校验，无法签名',
+      },
+    },
+    {
+      id: 'entry',
+      title: '每次点单：出示通行卡，由芯片为该单据算出专属签名',
+      caption:
+        '接下来的一小时里，小明无需再联系 Apple 或 Google。每次下单（“1 杯咖啡，$5”），芯片都会针对该金额、用户与时间算出专属签名码（SIG:7A3F）。门卫对照通行卡 1 毫秒即可核验通过。',
+      tag: 'X-App-Check + X-App-Check-Proof',
+      labels: {
+        wristband: '1 小时通行卡',
+        hasPrint: '包含公开校验码',
+        orderTitle: '消费单据',
+        orderItem: 'POST /orders · $5',
+        orderMeta: '用户 + 时间 + 内容',
+        freshThumb: '芯片专属签名码',
+        allowed: '200 OK',
+        matchInstant: '签名校验通过！',
+        noCalls: '免查库 · 无需联系官方',
+      },
+    },
+    {
+      id: 'thief',
+      title: '小偷偷拍通行卡，或把 $5 改成 $500，当场被拦下',
+      caption:
+        '就算小偷偷拍了 1 小时通行卡（上面只有不能签名的公开校验码！），或中途把单据的 $5 改成 $500，由于没有小明手机里的物理芯片，在数学上不可能算出合法的签名码——门卫立刻拦截。',
+      tag: '401 proof_invalid',
+      labels: {
+        stolenBand: '偷拍的 1 小时通行卡',
+        needsFinger: '公开校验码无法签名',
+        tampered: '被篡改的单据',
+        fakePrint: '无法算出签名码',
+        rejected: '401 已拦截',
+        mismatch: '签名不匹配',
+        noFinger: '缺少物理安全芯片',
+      },
+    },
+    {
+      id: 'refresh',
+      title: '1 小时甚至 10 小时后回来：直接在门口快速换卡',
+      caption:
+        '哪怕小明 1 小时甚至 10 小时后才回来，门卫的账本仍会保留这块芯片的校验码 30–90 天。芯片只需在门口当场签名一个新随机号，就能免费换领全新 1 小时通行卡——无需再找 Apple 或 Google。',
+      tag: 'ios/assert · android/assert',
+      labels: {
+        officeIdle: '无需联系 Apple / Google（0 次）',
+        expiredBand: '通行卡已过期（1h 或 10h 后）',
+        stampDoor: '芯片在门口签名新号码',
+        directCheck: '门卫直接核验',
+        newBand: '全新 1 小时卡',
+        freshHour: '再续 60 分钟',
+        fastFree: '快速且免费',
+        noQuota: '不消耗 Play / Apple 配额',
+      },
+    },
+  ]}
+/>
+
+想进一步了解安全芯片与官方根印章背后的密码学原理？请继续阅读[密钥、证书与信任链](/app-check-lib/zh-cn/guide/cryptography/)，或直接查看[快速开始](/app-check-lib/zh-cn/guide/getting-started/)。

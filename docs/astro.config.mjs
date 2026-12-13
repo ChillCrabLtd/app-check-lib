@@ -96,6 +96,8 @@ export default defineConfig({
           },
           items: [
             { slug: 'guide/how-it-works' },
+            { slug: 'guide/story' },
+            { slug: 'guide/cryptography' },
             { slug: 'guide/getting-started' },
           ],
         },
