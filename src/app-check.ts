@@ -66,6 +66,22 @@ const MIN_SECRET_LENGTH = 32;
 /** Largest exchange request body `handleRequest` reads. */
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_DEBUG_TOKEN_LENGTH = 256;
+/**
+ * Length caps on exchange fields, in characters: well above what a genuine client sends,
+ * so oversized input is refused before any decoding. The exchanges apply them themselves,
+ * so a caller of `attestIos` and the like is bounded just as one going through `handle`.
+ */
+const MAX_FIELD_LENGTH = {
+  keyId: 128,
+  challenge: 128,
+  attestation: 32_768,
+  assertion: 4096,
+  integrityToken: 32_768,
+  publicKey: 1024,
+  signature: 256,
+  certificate: 8192,
+  packageName: 256,
+} as const;
 /** Default cap on a body read to check a request proof's digest. */
 const DEFAULT_MAX_PROOF_BODY_BYTES = 8 * 1024 * 1024;
 /** How old an Android attestation status list may get before exchanges report it. */
@@ -89,8 +105,8 @@ const RESPONSE_HEADERS = { 'cache-control': 'no-store' };
 const APP_IDENTIFIER_PATTERN = /^[A-Za-z0-9._-]{1,255}$/;
 /** Printable ASCII without `"` and `\`, which JSON would escape: 1 to 256 characters. */
 const ISSUER_PATTERN = /^[\x20\x21\x23-\x5b\x5d-\x7e]{1,256}$/;
-/** A host name or bracketed IPv6 address, with an optional port, in canonical form. */
-const HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)(:\d{1,5})?$/;
+/** A host name or bracketed IPv6 address, with an optional port (1 to 65535, no leading zero), in canonical form. */
+const HOST_PATTERN = /^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)(:([1-9]\d{0,4}))?$/;
 
 export interface IosAttestInput {
   /** Key identifier from `DCAppAttestService.generateKey()` (base64). */
@@ -467,7 +483,7 @@ class AppCheckService implements AppCheck {
       const hosts = Array.isArray(config.proofHosts)
         ? config.proofHosts.map((host) => (typeof host === 'string' ? canonicalProofHost(host) : ''))
         : [];
-      if (hosts.length === 0 || hosts.some((host) => !HOST_PATTERN.test(host))) {
+      if (hosts.length === 0 || hosts.some((host) => !isProofHost(host))) {
         throw new AppCheckError('misconfigured', 'proofHosts must list host names, e.g. ["api.example.com"]');
       }
       this.proofHosts = [...new Set(hosts)];
@@ -613,11 +629,11 @@ class AppCheckService implements AppCheck {
       const store = this.requireStore();
       const now = this.nowSeconds();
       const challenge = await this.checkChallenge(input.challenge, now);
-      const keyId = decodeField(input.keyId, 'keyId');
+      const keyId = decodeField(input.keyId, 'keyId', MAX_FIELD_LENGTH.keyId);
       if (keyId.length !== 32) throw new AppCheckError('invalid_request', 'keyId must be 32 bytes');
 
       const attested = await verifyAttestation({
-        attestation: decodeField(input.attestation, 'attestation'),
+        attestation: decodeField(input.attestation, 'attestation', MAX_FIELD_LENGTH.attestation),
         keyId,
         clientDataHash: await sha256(utf8(input.challenge)),
         appIds: ios.appIds,
@@ -673,7 +689,7 @@ class AppCheckService implements AppCheck {
       const store = this.requireStore();
       const now = this.nowSeconds();
       const challenge = await this.checkChallenge(input.challenge, now);
-      const deviceId = `ios:${base64UrlEncode(decodeField(input.keyId, 'keyId'))}`;
+      const deviceId = `ios:${base64UrlEncode(decodeField(input.keyId, 'keyId', MAX_FIELD_LENGTH.keyId))}`;
 
       const record = parseRecord<IosKeyRecord>(await store.get(deviceId));
       if (!record || !ios.appIds.includes(record.app)) {
@@ -693,7 +709,7 @@ class AppCheckService implements AppCheck {
       }
 
       const asserted = await verifyAssertion({
-        assertion: decodeField(input.assertion, 'assertion'),
+        assertion: decodeField(input.assertion, 'assertion', MAX_FIELD_LENGTH.assertion),
         clientDataHash: await sha256(utf8(input.challenge)),
         publicKey: base64Decode(record.pk),
         appId: record.app,
@@ -734,8 +750,10 @@ class AppCheckService implements AppCheck {
       if (!Array.isArray(certificates) || certificates.length < 2 || certificates.length > 8) {
         throw new AppCheckError('invalid_request', 'certificateChain must be the certificate chain, leaf first');
       }
-      const chain = certificates.map((certificate, index) => decodeField(certificate, `certificateChain[${index}]`));
-      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature'));
+      const chain = certificates.map((certificate, index) =>
+        decodeField(certificate, `certificateChain[${index}]`, MAX_FIELD_LENGTH.certificate),
+      );
+      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature', MAX_FIELD_LENGTH.signature));
 
       // Offline apart from the status list, a static file refreshed about once a day.
       const status = policy.revocation ? await policy.revocation.attestationSnapshot(store, this.now()) : undefined;
@@ -808,10 +826,19 @@ class AppCheckService implements AppCheck {
       if (typeof input.integrityToken !== 'string' || input.integrityToken === '') {
         throw new AppCheckError('invalid_request', 'integrityToken is required');
       }
+      if (input.integrityToken.length > MAX_FIELD_LENGTH.integrityToken) {
+        throw new AppCheckError('invalid_request', 'integrityToken is too long');
+      }
+      // Before any signature or certificate is checked: a request that names no package cannot get further.
+      const packageName =
+        input.packageName ?? (android.packageNames.length === 1 || !integrity.needsPackageName ? android.packageNames[0] : undefined);
+      if (packageName === undefined) {
+        throw new AppCheckError('invalid_request', 'packageName is required when several packages are configured');
+      }
 
       // The device key must be a P-256 key, and the caller must hold it.
-      const publicKey = decodeField(input.publicKey, 'publicKey');
-      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature'));
+      const publicKey = decodeField(input.publicKey, 'publicKey', MAX_FIELD_LENGTH.publicKey);
+      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature', MAX_FIELD_LENGTH.signature));
       await verifyChallengeSignature(publicKey, signature, input.challenge, 'publicKey');
       const candidates = input.packageName === undefined ? android.packageNames : [input.packageName];
       // Checked before the verdict, which may cost a call to Google.
@@ -819,8 +846,6 @@ class AppCheckService implements AppCheck {
         ? await this.verifyHardwareKey(integrity.hardwareKey, input.certificateChain, publicKey, input.challenge, candidates)
         : undefined;
 
-      const packageName =
-        input.packageName ?? (android.packageNames.length === 1 || !integrity.needsPackageName ? android.packageNames[0] : undefined);
       const verdict = await integrity.decoder.decode(input.integrityToken, packageName);
       const reason = evaluateIntegrityVerdict(verdict, {
         packageNames: candidates,
@@ -881,7 +906,7 @@ class AppCheckService implements AppCheck {
       const store = this.requireStore();
       const now = this.nowSeconds();
       const challenge = await this.checkChallenge(input.challenge, now);
-      const deviceId = `android:${base64UrlEncode(decodeField(input.keyId, 'keyId'))}`;
+      const deviceId = `android:${base64UrlEncode(decodeField(input.keyId, 'keyId', MAX_FIELD_LENGTH.keyId))}`;
 
       const record = parseRecord<AndroidKeyRecord>(await store.get(deviceId));
       if (!record || !android.packageNames.includes(record.app)) {
@@ -894,7 +919,8 @@ class AppCheckService implements AppCheck {
         throw new AppCheckError('reattestation_required', 'the way this device key was attested is no longer accepted');
       }
       const lifetime = (integrity ?? hardware)!.reattestAfterSeconds;
-      if (now - record.at >= lifetime) {
+      // Written this way round so that a record without a readable `at` is due as well.
+      if (!(now - record.at < lifetime)) {
         throw new AppCheckError('reattestation_required', 'device key is due for a new attestation');
       }
       const drift = integrity
@@ -902,7 +928,7 @@ class AppCheckService implements AppCheck {
         : keyAttestationPolicyDrift(record, android, hardware!);
       if (drift) throw new AppCheckError('reattestation_required', drift);
 
-      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature'));
+      const signature = parseEcdsaSignature(decodeField(input.signature, 'signature', MAX_FIELD_LENGTH.signature));
       let key: CryptoKey;
       try {
         const spki = base64Decode(record.pk);
@@ -977,7 +1003,7 @@ class AppCheckService implements AppCheck {
   }
 
   verifyToken(token: string | null | undefined): Promise<VerifiedAppToken> {
-    return this.tokens.verify(token?.trim(), this.nowSeconds());
+    return this.tokens.verify(typeof token === 'string' ? token.trim() : token, this.nowSeconds());
   }
 
   verifyProof(token: VerifiedAppToken, input: ProofInput): Promise<void> {
@@ -1055,49 +1081,48 @@ class AppCheckService implements AppCheck {
         throw new AppCheckError('invalid_request', 'body must be a JSON object');
       }
       let result: ChallengeResponse | ExchangeResponse;
-      // Each field has a length cap well above what a genuine client sends, so oversized
-      // input is refused before any decoding.
+      // Each field is checked for its type and length here; the exchanges check the lengths again.
       switch (route.replace(/^\/+|\/+$/g, '')) {
         case 'challenge':
           result = await this.createChallenge();
           break;
         case 'ios/attest':
           result = await this.attestIos({
-            keyId: text(fields, 'keyId', 128),
-            challenge: text(fields, 'challenge', 128),
-            attestation: text(fields, 'attestation', 32_768),
+            keyId: text(fields, 'keyId', MAX_FIELD_LENGTH.keyId),
+            challenge: text(fields, 'challenge', MAX_FIELD_LENGTH.challenge),
+            attestation: text(fields, 'attestation', MAX_FIELD_LENGTH.attestation),
           });
           break;
         case 'ios/assert':
           result = await this.assertIos({
-            keyId: text(fields, 'keyId', 128),
-            challenge: text(fields, 'challenge', 128),
-            assertion: text(fields, 'assertion', 4096),
+            keyId: text(fields, 'keyId', MAX_FIELD_LENGTH.keyId),
+            challenge: text(fields, 'challenge', MAX_FIELD_LENGTH.challenge),
+            assertion: text(fields, 'assertion', MAX_FIELD_LENGTH.assertion),
           });
           break;
         case 'android/play-integrity':
           result = await this.attestAndroidPlayIntegrity({
-            challenge: text(fields, 'challenge', 128),
-            integrityToken: text(fields, 'integrityToken', 32_768),
-            publicKey: text(fields, 'publicKey', 1024),
-            signature: text(fields, 'signature', 256),
+            challenge: text(fields, 'challenge', MAX_FIELD_LENGTH.challenge),
+            integrityToken: text(fields, 'integrityToken', MAX_FIELD_LENGTH.integrityToken),
+            publicKey: text(fields, 'publicKey', MAX_FIELD_LENGTH.publicKey),
+            signature: text(fields, 'signature', MAX_FIELD_LENGTH.signature),
             certificateChain: fields.certificateChain === undefined ? undefined : certificateList(fields.certificateChain),
-            packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', 256),
+            packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', MAX_FIELD_LENGTH.packageName),
           });
           break;
         case 'android/key-attestation':
           result = await this.attestAndroidKeyAttestation({
-            challenge: text(fields, 'challenge', 128),
+            challenge: text(fields, 'challenge', MAX_FIELD_LENGTH.challenge),
             certificateChain: certificateList(fields.certificateChain),
-            signature: text(fields, 'signature', 256),
-            packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', 256),
+            signature: text(fields, 'signature', MAX_FIELD_LENGTH.signature),
+            packageName: fields.packageName === undefined ? undefined : text(fields, 'packageName', MAX_FIELD_LENGTH.packageName),
           });
           break;
         case 'android/assert':
           result = await this.assertAndroid({
-            keyId: text(fields, 'keyId', 128),
-            challenge: text(fields, 'challenge', 128),
-            signature: text(fields, 'signature', 256),
+            keyId: text(fields, 'keyId', MAX_FIELD_LENGTH.keyId),
+            challenge: text(fields, 'challenge', MAX_FIELD_LENGTH.challenge),
+            signature: text(fields, 'signature', MAX_FIELD_LENGTH.signature),
           });
           break;
         case 'debug':
@@ -1248,7 +1273,9 @@ class AppCheckService implements AppCheck {
     if (!Array.isArray(certificates) || certificates.length < 2 || certificates.length > 8) {
       throw new AppCheckError('invalid_request', "certificateChain is required: the device key's certificate chain, leaf first");
     }
-    const chain = certificates.map((certificate, index) => decodeField(certificate, `certificateChain[${index}]`));
+    const chain = certificates.map((certificate, index) =>
+      decodeField(certificate, `certificateChain[${index}]`, MAX_FIELD_LENGTH.certificate),
+    );
     const status = policy.revocation ? await policy.revocation.attestationSnapshot(this.requireStore(), this.now()) : undefined;
     const attested = await verifyKeyAttestation({
       chain,
@@ -1360,6 +1387,12 @@ class AppCheckService implements AppCheck {
   }
 }
 
+/** A `proofHosts` entry in canonical form: a host with, at most, a port a request could be sent to. */
+function isProofHost(host: string): boolean {
+  const match = HOST_PATTERN.exec(host);
+  return match !== null && (match[6] === undefined || Number(match[6]) <= 65_535);
+}
+
 /** `enforce`, in the configuration or a call: true when unset, and nothing but a boolean otherwise. */
 function enforceOption(value: unknown): boolean {
   return flag(value, 'enforce', true);
@@ -1393,7 +1426,7 @@ function text(fields: Record<string, unknown>, name: string, maxLength: number):
 
 /** A `certificateChain` field: at most 8 strings of at most 8192 characters each. */
 function certificateList(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > 8 || value.some((item) => typeof item !== 'string' || item.length > 8192)) {
+  if (!Array.isArray(value) || value.length > 8 || value.some((item) => typeof item !== 'string' || item.length > MAX_FIELD_LENGTH.certificate)) {
     throw new AppCheckError('invalid_request', 'certificateChain must be an array of base64 certificates');
   }
   return value as string[];
@@ -1404,9 +1437,10 @@ function proofKeyOf(spki: Uint8Array): string {
   return base64UrlEncode(ecPointFromSpki(spki));
 }
 
-/** A required base64 (or base64url) field, decoded. */
-function decodeField(value: unknown, name: string): Uint8Array {
+/** A required base64 (or base64url) field of at most `maxLength` characters, decoded. */
+function decodeField(value: unknown, name: string, maxLength: number): Uint8Array {
   if (typeof value !== 'string' || value === '') throw new AppCheckError('invalid_request', `${name} is required`);
+  if (value.length > maxLength) throw new AppCheckError('invalid_request', `${name} is too long`);
   try {
     return base64Decode(value);
   } catch {

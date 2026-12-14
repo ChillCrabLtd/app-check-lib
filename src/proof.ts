@@ -13,6 +13,20 @@ import { ecdsaDerToRaw } from './util/der';
 /** Real proofs are a few hundred characters; longer input is refused unparsed. */
 const MAX_PROOF_LENGTH = 1024;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+/** SHA-256 of zero bytes, as base64url: the digest of a request without a body, or without `Authorization`. */
+const EMPTY_DIGEST = '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU';
+const EMPTY_DIGEST_BYTES = base64Decode(EMPTY_DIGEST);
+
+/**
+ * Imported device keys by `proofKey`, least recently used first. A device sends many
+ * requests under one key, and importing it costs about a third of checking a proof.
+ * Bounded: the least recently used key makes room for a new one.
+ */
+const deviceKeys = new Map<string, CryptoKey>();
+const MAX_DEVICE_KEYS = 2048;
+/** SHA-256 of each App ID seen in a token: what an assertion's `rpIdHash` must equal. */
+const appIdHashes = new Map<string, Uint8Array>();
+const MAX_APP_ID_HASHES = 64;
 
 /**
  * An API request whose proof `verifyProof` checks. Of the headers, a proof signs only
@@ -147,9 +161,12 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
   }
   // A debug token is bound to a debug secret, not to a device key: there is nothing to prove.
   if (token.debug) return;
-  if (!input.proof) throw new AppCheckError('proof_missing');
+  const proof: unknown = input.proof;
+  if (proof === undefined || proof === null || proof === '') throw new AppCheckError('proof_missing');
+  // Such as the array some frameworks give for a header sent twice.
+  if (typeof proof !== 'string') throw new AppCheckError('proof_invalid', 'proof is malformed');
 
-  const parts = input.proof.length <= MAX_PROOF_LENGTH ? input.proof.trim().split('.') : [];
+  const parts = proof.length <= MAX_PROOF_LENGTH ? proof.trim().split('.') : [];
   if (parts.length !== 4 || !/^\d{1,12}$/.test(parts[0]) || !NONCE_PATTERN.test(parts[1])) {
     throw new AppCheckError('proof_invalid', 'proof is malformed');
   }
@@ -170,8 +187,14 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
   const authorizationDigest = await proofAuthorizationDigest(input.authorization);
   let valid = false;
   try {
-    const key = await importP256PublicKey(base64Decode(token.proofKey));
-    const signature = base64Decode(signatureText);
+    const key = await deviceKey(token.proofKey);
+    // Everything that does not depend on the host is read once, before the hosts are tried.
+    const signed: SignedProof | undefined =
+      token.platform === 'ios'
+        ? await readAppAttestProof(base64Decode(signatureText), token.appId)
+        : { signature: toRawSignature(base64Decode(signatureText)) };
+    if (!signed) throw new Error('not an assertion for this app');
+    const { signature, authenticatorData } = signed;
     for (const host of hosts) {
       const message = utf8(
         createProofMessage({
@@ -184,10 +207,10 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
           authorizationDigest,
         }),
       );
-      valid =
-        token.platform === 'ios'
-          ? await verifyAppAttestProof(key, token.appId, signature, message)
-          : await verifyEcdsa(key, 'SHA-256', toRawSignature(signature), message);
+      // An App Attest key signs SHA-256(authenticatorData || SHA-256(client data)), the client
+      // data being the proof message; ECDSA then hashes that once more.
+      const data = authenticatorData ? await sha256(concatBytes(authenticatorData, await sha256(message))) : message;
+      valid = await verifyEcdsa(key, 'SHA-256', signature, data);
       if (valid) break;
     }
   } catch {
@@ -203,7 +226,8 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
     } catch {
       throw new AppCheckError('proof_invalid', 'proof is malformed');
     }
-    if (!equalBytes(await sha256(received), claimed)) {
+    const actual = received.byteLength === 0 ? EMPTY_DIGEST_BYTES : await sha256(received);
+    if (!equalBytes(actual, claimed)) {
       throw new AppCheckError('proof_invalid', 'request body does not match the signed digest');
     }
   }
@@ -217,7 +241,7 @@ export async function verifyProof(token: VerifiedAppToken, input: ProofInput, op
 
 /** Digest to put in a proof for the given body. */
 export async function proofBodyDigest(body?: Uint8Array | null): Promise<string> {
-  return base64UrlEncode(await sha256(body ?? new Uint8Array(0)));
+  return body && body.byteLength > 0 ? base64UrlEncode(await sha256(body)) : EMPTY_DIGEST;
 }
 
 /**
@@ -226,7 +250,29 @@ export async function proofBodyDigest(body?: Uint8Array | null): Promise<string>
  * without the header counts as an empty value. Clients compute it from the header they send.
  */
 export async function proofAuthorizationDigest(authorization?: string | null): Promise<string> {
-  return base64UrlEncode(await sha256(utf8((authorization ?? '').replace(/^[ \t]+|[ \t]+$/g, ''))));
+  const value = (authorization ?? '').replace(/^[ \t]+|[ \t]+$/g, '');
+  return value === '' ? EMPTY_DIGEST : base64UrlEncode(await sha256(utf8(value)));
+}
+
+/** The token's device key, imported once for as long as the device stays among the most recent. */
+async function deviceKey(proofKey: string): Promise<CryptoKey> {
+  let key = deviceKeys.get(proofKey);
+  if (key) {
+    deviceKeys.delete(proofKey); // moved to the end: a Map lists its keys in insertion order
+  } else {
+    key = await importP256PublicKey(base64Decode(proofKey));
+    if (deviceKeys.size >= MAX_DEVICE_KEYS) deviceKeys.delete(deviceKeys.keys().next().value!);
+  }
+  deviceKeys.set(proofKey, key);
+  return key;
+}
+
+/** What a proof's last part holds, once decoded. */
+interface SignedProof {
+  /** Raw r||s. */
+  signature: Uint8Array;
+  /** iOS only: the authenticator data of the assertion the signature belongs to. */
+  authenticatorData?: Uint8Array;
 }
 
 /** Android signs with java.security.Signature (DER); raw r||s is accepted too. */
@@ -240,17 +286,24 @@ function toRawSignature(signature: Uint8Array): Uint8Array {
 }
 
 /**
- * On iOS the proof is an App Attest assertion whose client data is the proof message.
+ * On iOS the proof is an App Attest assertion whose client data is the proof message:
+ * returns its signature (raw r||s) and authenticator data, or `undefined` when it is not
+ * an assertion for `appId`. That is checked here, before any signature is.
  * The assertion counter is not checked: that would need a storage write per request.
  * Replays are refused by nonce instead, with `oneTimeProofs`.
  */
-async function verifyAppAttestProof(key: CryptoKey, appId: string, assertion: Uint8Array, message: Uint8Array): Promise<boolean> {
+async function readAppAttestProof(assertion: Uint8Array, appId: string): Promise<SignedProof | undefined> {
   const object = decodeCbor(assertion);
-  if (!(object instanceof Map)) return false;
+  if (!(object instanceof Map)) return undefined;
   const signature = object.get('signature');
   const authenticatorData = object.get('authenticatorData');
-  if (!(signature instanceof Uint8Array) || !(authenticatorData instanceof Uint8Array)) return false;
-  const nonce = await sha256(concatBytes(authenticatorData, await sha256(message)));
-  if (!(await verifyEcdsa(key, 'SHA-256', ecdsaDerToRaw(signature, 32), nonce))) return false;
-  return equalBytes(parseAuthenticatorData(authenticatorData, 'assertion').rpIdHash, await sha256(utf8(appId)));
+  if (!(signature instanceof Uint8Array) || !(authenticatorData instanceof Uint8Array)) return undefined;
+  let appIdHash = appIdHashes.get(appId);
+  if (!appIdHash) {
+    appIdHash = await sha256(utf8(appId));
+    if (appIdHashes.size >= MAX_APP_ID_HASHES) appIdHashes.clear();
+    appIdHashes.set(appId, appIdHash);
+  }
+  if (!equalBytes(parseAuthenticatorData(authenticatorData, 'assertion').rpIdHash, appIdHash)) return undefined;
+  return { signature: ecdsaDerToRaw(signature, 32), authenticatorData };
 }

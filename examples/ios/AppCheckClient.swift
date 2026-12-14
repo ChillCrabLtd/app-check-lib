@@ -40,6 +40,9 @@ public enum AppCheckClientError: Error, Sendable {
   case unsupportedDevice
   /// A request to authorize has no absolute URL with a host.
   case invalidURL
+  /// A request to authorize streams its body (`httpBodyStream`), which cannot be read to sign it:
+  /// set `httpBody`, or call `headers(host:method:pathAndQuery:body:authorization:)` with the bytes sent.
+  case streamedBody
   /// The server answered with something other than the expected JSON.
   case invalidResponse
 }
@@ -198,6 +201,8 @@ public actor AppCheckClient {
   /// only in the session's configuration is not on the request, and would be signed as absent.)
   /// The URL may be rewritten to the percent-encoding the server sees, so send the returned request.
   public func authorized(_ request: URLRequest) async throws -> URLRequest {
+    // A streamed body would be signed as absent, and the server would then refuse the request.
+    guard request.httpBodyStream == nil else { throw AppCheckClientError.streamedBody }
     // Without `.` and `..` segments, which servers remove before comparing paths.
     guard let url = request.url?.standardized, var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
       throw AppCheckClientError.invalidURL
@@ -306,9 +311,14 @@ public actor AppCheckClient {
     } catch let error as AppCheckServerError where error.code == "invalid_challenge" {
       // With `oneTimeChallenges` on, a resend after a lost response finds its challenge used:
       // the server most likely registered the key the first time, so refresh with it. If it
-      // did not, the server answers `unknown_key` and the next refresh attests a new key.
+      // did not (the challenge had simply expired), the server answers `unknown_key`.
       defaults.set(keyId, forKey: Keys.keyId)
-      return try await assertKey(keyId)
+      do {
+        return try await assertKey(keyId)
+      } catch let error as AppCheckServerError where error.code == "unknown_key" {
+        defaults.removeObject(forKey: Keys.keyId) // not registered after all: the next refresh attests a new key
+        throw error
+      }
     }
     defaults.set(keyId, forKey: Keys.keyId)
     return exchange

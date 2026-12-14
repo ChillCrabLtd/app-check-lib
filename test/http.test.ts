@@ -48,6 +48,25 @@ describe('Web-standard handlers', () => {
     expect(caller).toMatchObject({ platform: 'ios', appId: APP_ID });
   });
 
+  it('caps the fields of an exchange called directly, as handle() does', async () => {
+    const device = await apple.createDevice(APP_ID);
+    const { challenge } = await service.createChallenge();
+    const tooLong = (name: string) => ({ code: 'invalid_request', status: 400, message: `${name} is too long` });
+    await expect(service.attestIos({ keyId: device.keyId, challenge, attestation: 'A'.repeat(32_769) })).rejects.toMatchObject(tooLong('attestation'));
+    await expect(service.attestIos({ keyId: 'A'.repeat(129), challenge, attestation: 'AAAA' })).rejects.toMatchObject(tooLong('keyId'));
+    await service.attestIos({ keyId: device.keyId, challenge, attestation: await device.attest(challenge) });
+    const next = (await service.createChallenge()).challenge;
+    await expect(service.assertIos({ keyId: device.keyId, challenge: next, assertion: 'A'.repeat(4097) })).rejects.toMatchObject(tooLong('assertion'));
+    // Padding in the middle of a field is not base64.
+    await expect(service.attestIos({ keyId: 'AA=AA', challenge: next, attestation: 'AAAA' })).rejects.toMatchObject({
+      code: 'invalid_request',
+      message: 'keyId is not valid base64',
+    });
+    // Both ways in answer alike.
+    const handled = await service.handle('ios/attest', { keyId: device.keyId, challenge: next, attestation: 'A'.repeat(32_769) });
+    expect([handled.status, handled.body]).toEqual([400, { error: { code: 'invalid_request', message: expect.any(String) } }]);
+  });
+
   it('rejects API requests without a valid token and hides the reason', async () => {
     const reject = async (headers: Record<string, string>) => {
       try {

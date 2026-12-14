@@ -31,6 +31,8 @@
 //       val pathAndQuery = url.encodedPath + (query?.let { "?$it" } ?: "")
 //       val host = (if (':' in url.host) "[${url.host}]" else url.host) + ":${url.port}"
 //       val signed = request.newBuilder()
+//       // The bytes just read are the ones sent: a one-shot body cannot be written a second time.
+//       if (body != null) signed.method(request.method, body.toRequestBody(request.body?.contentType()))
 //       appCheck.headers(host, request.method, pathAndQuery, body, request.header("Authorization"))
 //           .forEach { (name, value) -> signed.header(name, value) }
 //       chain.proceed(signed.build())
@@ -174,14 +176,20 @@ class AppCheckClient(
     ): Map<String, String> {
         val digest = base64(MessageDigest.getInstance("SHA-256").digest(body ?: ByteArray(0)))
         val credentials = authorizationDigest(authorization)
+        var keyReplaced = false
         while (true) {
             currentToken()
+            var orphaned: String? = null
             val headers = lock.read {
                 // Read again under the lock: another thread may have invalidated or replaced it.
                 val current = token?.takeIf { serverNow() < refreshAt } ?: return@read null
                 // Debug tokens are not bound to a device key.
-                val privateKey = (if (debugToken == null) devicePrivateKey() else null)
-                    ?: return@read mapOf(TOKEN_HEADER to current)
+                if (debugToken != null) return@read mapOf(TOKEN_HEADER to current)
+                val privateKey = devicePrivateKey()
+                if (privateKey == null) {
+                    orphaned = current
+                    return@read null
+                }
                 val timestamp = serverNow()
                 val nonce = base64Url(ByteArray(16).also(random::nextBytes))
                 val message = proofMessage(host, method, pathAndQuery, timestamp, nonce, digest, credentials)
@@ -189,6 +197,13 @@ class AppCheckClient(
                 mapOf(TOKEN_HEADER to current, PROOF_HEADER to "$timestamp.$nonce.$digest.$signature")
             }
             if (headers != null) return headers
+            // The device key is gone (cleared credentials, a restored backup), and no request can be
+            // signed for the token bound to it: drop that token, so the next round attests a new key.
+            // Done outside the read lock, which cannot be upgraded, and once per call at most.
+            val stale = orphaned ?: continue
+            if (keyReplaced) throw GeneralSecurityException("the device key is not in the Keystore")
+            keyReplaced = true
+            lock.write { if (token == stale) token = null }
         }
     }
 

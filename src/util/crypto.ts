@@ -45,28 +45,23 @@ export function verifyEcdsa(
 
 /**
  * HMAC-SHA256 with key rotation: the first secret signs, every secret verifies.
- * Imported keys are cached after first use.
+ * Each key is imported once, on first use: concurrent first requests share the import.
  */
 export class HmacKeyRing {
-  private readonly keys: (CryptoKey | undefined)[];
+  private readonly keys: (Promise<CryptoKey> | undefined)[];
 
   constructor(private readonly secrets: string[]) {
     this.keys = secrets.map(() => undefined);
   }
 
-  private async key(index: number): Promise<CryptoKey> {
-    let key = this.keys[index];
-    if (!key) {
-      key = await crypto.subtle.importKey(
-        'raw',
-        src(utf8(this.secrets[index])),
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign', 'verify'],
-      );
-      this.keys[index] = key;
-    }
-    return key;
+  private key(index: number): Promise<CryptoKey> {
+    return (this.keys[index] ??= crypto.subtle.importKey(
+      'raw',
+      src(utf8(this.secrets[index])),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify'],
+    ));
   }
 
   /** HMAC-SHA256 with the first (current) secret. */

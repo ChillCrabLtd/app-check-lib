@@ -10,7 +10,7 @@ import {
   type AppCheckConfig,
   type AppCheckStore,
 } from '../src/index';
-import { utf8 } from '../src/util/bytes';
+import { base64UrlEncode, utf8 } from '../src/util/bytes';
 import { sha256 } from '../src/util/crypto';
 import {
   PROOF_HOST,
@@ -194,6 +194,52 @@ describe('request proofs', () => {
     }
   });
 
+  it('treat a token or proof that is not a string as invalid, not as a server error', async () => {
+    // What some frameworks hand over for a header sent twice.
+    await expect(service.verifyToken([android.token] as never)).rejects.toMatchObject({ code: 'token_invalid', status: 401 });
+    await expect(service.verifyToken({} as never)).rejects.toMatchObject({ code: 'token_invalid' });
+    const token = await service.verifyToken(android.token);
+    const proof = await makeProof(android.key.sign, request);
+    for (const value of [[proof], { proof }, 42]) {
+      await expect(service.verifyProof(token, { proof: value as never, ...target })).rejects.toMatchObject({ code: 'proof_invalid', status: 401 });
+      await expect(service.check({ token: android.token, proof: value as never, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
+    }
+    await expect(service.verifyProof(token, { proof: '', ...target })).rejects.toMatchObject({ code: 'proof_missing' });
+  });
+
+  it('keep telling devices apart once their keys are cached', async () => {
+    const tokens = { ios: await service.verifyToken(ios.token), otherIos: await service.verifyToken(otherIos.token), android: await service.verifyToken(android.token) };
+    for (let round = 0; round < 3; round++) {
+      const iosProof = await makeProof((message) => ios.device.assert(message), request);
+      const androidProof = await makeProof(android.key.sign, request);
+      await expect(service.verifyProof(tokens.ios, { proof: iosProof, ...target })).resolves.toBeUndefined();
+      await expect(service.verifyProof(tokens.android, { proof: androidProof, ...target })).resolves.toBeUndefined();
+      await expect(service.verifyProof(tokens.otherIos, { proof: iosProof, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
+      await expect(service.verifyProof(tokens.ios, { proof: androidProof, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
+    }
+    // An assertion for another app is refused, whoever signed it.
+    const elsewhere = { ...tokens.ios, appId: 'ABCDE12345.com.example.other' };
+    const iosProof = await makeProof((message) => ios.device.assert(message), request);
+    await expect(service.verifyProof(elsewhere, { proof: iosProof, ...target })).rejects.toMatchObject({ code: 'proof_invalid' });
+  });
+
+  it('sign the digest of zero bytes for a request without a body or Authorization', async () => {
+    const empty = base64UrlEncode(await sha256(new Uint8Array(0)));
+    for (const body of [undefined, null, new Uint8Array(0)]) expect(await proofBodyDigest(body)).toBe(empty);
+    for (const authorization of [undefined, null, '', ' \t ']) expect(await proofAuthorizationDigest(authorization)).toBe(empty);
+    expect(await proofBodyDigest(utf8('x'))).not.toBe(empty);
+
+    const token = await service.verifyToken(android.token);
+    const bare = { host: PROOF_HOST, method: 'GET', path: '/api/me' };
+    const proof = await makeProof(android.key.sign, bare);
+    for (const body of [null, new Uint8Array(0), new ArrayBuffer(0) as never, async () => new Uint8Array(0)]) {
+      await expect(service.verifyProof(token, { proof, ...bare, body, authorization: undefined })).resolves.toBeUndefined();
+    }
+    await expect(service.verifyProof(token, { proof, ...bare, body: utf8('x'), authorization: undefined })).rejects.toMatchObject({
+      message: expect.stringContaining('does not match the signed digest'),
+    });
+  });
+
   it('use the documented message format', async () => {
     // The same vector is in the comments of the Swift and Kotlin clients: a port must produce it exactly.
     const message = createProofMessage({
@@ -299,7 +345,8 @@ describe('request proofs', () => {
       code: 'proof_invalid',
       message: expect.stringContaining('host is missing'),
     });
-    for (const proofHosts of [[], [''], ['api.example.com/path'], ['*.example.com'], ['x:abc'], [123], [null], 'api.example.com']) {
+    const badPorts = [['api.example.com:0'], ['api.example.com:0443'], ['api.example.com:65536'], ['api.example.com:99999']];
+    for (const proofHosts of [[], [''], ['api.example.com/path'], ['*.example.com'], ['x:abc'], [123], [null], 'api.example.com', ...badPorts]) {
       expect(() => createAppCheck({ ...config, proofHosts: proofHosts as string[] })).toThrow(/proofHosts/);
     }
   });
@@ -452,6 +499,19 @@ describe('proofs over HTTP', () => {
     });
     const fits = new Request(url, { method: 'POST', headers: headers(android.token, proof), body: big.body });
     await expect(service.verifyRequest(fits, { maxBodyBytes: 1000 })).resolves.toMatchObject({ platform: 'android' });
+  });
+
+  it('read a body that arrives in a great many chunks', async () => {
+    const upload = { ...request, body: 'x'.repeat(130_000) };
+    const proof = await makeProof(android.key.sign, upload);
+    const trickle = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let sent = 0; sent < upload.body.length; sent++) controller.enqueue(Uint8Array.of(0x78));
+        controller.close();
+      },
+    });
+    const init = { method: 'POST', headers: headers(android.token, proof), body: trickle, duplex: 'half' } as RequestInit;
+    await expect(service.verifyRequest(new Request(`https://api.example.com${upload.path}`, init))).resolves.toMatchObject({ platform: 'android' });
   });
 
   it('verifyRequest() does the same for plain Request objects', async () => {

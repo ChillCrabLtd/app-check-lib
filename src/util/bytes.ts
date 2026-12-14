@@ -37,10 +37,10 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * Decodes base64 in either the standard or the URL-safe alphabet, padded or not.
  * Mobile platforms disagree on the default flavour, so inputs are accepted leniently
- * and always compared as bytes.
+ * and always compared as bytes. Whitespace is ignored; padding counts only at the end.
  */
 export function base64Decode(input: string): Uint8Array {
-  const normalized = input.replace(/[\s=]+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  const normalized = input.replace(/\s+/g, '').replace(/={1,2}$/, '').replace(/-/g, '+').replace(/_/g, '/');
   if (!/^[A-Za-z0-9+/]*$/.test(normalized) || normalized.length % 4 === 1) {
     throw new Error('invalid base64');
   }

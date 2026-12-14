@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluateKeyDescription, verifyKeyAttestation } from '../src/android/key-attestation';
 import { GOOGLE_HARDWARE_ATTESTATION_ROOTS_PEM } from '../src/android/roots';
 import { MemoryStore, createAppCheck, type AndroidConfig, type AppCheckConfig, type AppCheckStore, type KeyAttestationConfig, type AppCheckEvent, type VerifiedBootState } from '../src/index';
@@ -632,6 +632,26 @@ describe('Android key attestation flow', () => {
       expect(calls).toBe(2);
     });
 
+    it('refuses a list that is not one, and reads max-age however it is spelt', async () => {
+      for (const body of [{ entries: ['a03'] }, { entries: 'a03' }, {}, null, []]) {
+        const { appCheck } = setup({ revocationList: { fetch: (async () => Response.json(body)) as unknown as typeof fetch } });
+        await expect(attempt(appCheck)).rejects.toMatchObject({ code: 'provider_unavailable' });
+      }
+      let calls = 0;
+      const fetcher = (async () => {
+        calls++;
+        return Response.json({ entries: {} }, { headers: { 'cache-control': 'public, x-max-age=7200,Max-Age=3600' } });
+      }) as unknown as typeof fetch;
+      const { appCheck, advance } = setup({ revocationList: { fetch: fetcher } });
+      await attempt(appCheck);
+      advance(3599);
+      await attempt(appCheck);
+      expect(calls).toBe(1);
+      advance(2);
+      await attempt(appCheck);
+      expect(calls).toBe(2);
+    });
+
     it('downloads once for concurrent requests that have no copy yet', async () => {
       for (const fail of [false, true]) {
         let calls = 0;
@@ -687,6 +707,26 @@ describe('Android key attestation flow', () => {
       cold.advance(301);
       await expect(attempt(cold.appCheck)).rejects.toMatchObject({ code: 'provider_unavailable' });
       expect(failing.state.calls).toBe(2);
+    });
+
+    it('keeps nobody waiting for a download that never settles when there is no copy', async () => {
+      let calls = 0;
+      const fetcher = (async () => {
+        calls++;
+        return new Promise<never>(() => undefined);
+      }) as unknown as typeof fetch;
+      const { appCheck } = setup({ revocationList: { fetch: fetcher } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        // The second request waits for the download the first one started.
+        const outcomes = Promise.allSettled([attempt(appCheck), attempt(appCheck)]);
+        while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+        expect(calls).toBe(1);
+        await vi.advanceTimersByTimeAsync(16_000);
+        for (const outcome of await outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'provider_unavailable' } });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('does not hold up refreshes when the list is unreachable, but reports a stale one', async () => {
@@ -799,6 +839,14 @@ describe('Android key attestation flow', () => {
       code: 'reattestation_required',
       status: 401,
     });
+    // Nor does a record that no longer says when its key was attested.
+    for (const at of [undefined, 'yesterday', {}]) {
+      await store.put(`android:${keyId}`, JSON.stringify({ ...JSON.parse(record!), at }));
+      await expect(appCheck.assertAndroid({ keyId: keyId!, challenge, signature: await key.sign(challenge) })).rejects.toMatchObject({
+        code: 'reattestation_required',
+        message: expect.stringContaining('due for a new attestation'),
+      });
+    }
 
     // The app attests a fresh key and carries on.
     const fresh = await keystore.createKey({ challenge, signatureDigest: DIGEST });

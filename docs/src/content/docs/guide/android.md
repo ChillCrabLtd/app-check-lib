@@ -150,6 +150,7 @@ val client = OkHttpClient.Builder().addNetworkInterceptor { chain ->
     val pathAndQuery = url.encodedPath + (query?.let { "?$it" } ?: "")
     val host = (if (':' in url.host) "[${url.host}]" else url.host) + ":${url.port}"
     val signed = request.newBuilder()
+    if (body != null) signed.method(request.method, body.toRequestBody(request.body?.contentType()))
     appCheck.headers(host, request.method, pathAndQuery, body, request.header("Authorization"))
         .forEach { (name, value) -> signed.header(name, value) }
     chain.proceed(signed.build())

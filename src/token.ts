@@ -99,6 +99,8 @@ export class TokenService {
   /** Pure computation: one signature check, no I/O. */
   async verify(token: string | null | undefined, nowSeconds: number): Promise<VerifiedAppToken> {
     if (!token) throw new AppCheckError('token_missing');
+    // Such as the array some frameworks give for a header sent twice.
+    if (typeof token !== 'string') throw new AppCheckError('token_invalid', 'token is malformed');
     const parts = token.length <= MAX_TOKEN_LENGTH ? token.split('.') : [];
     if (parts.length !== 3) throw new AppCheckError('token_invalid', 'token is malformed');
 

@@ -4,6 +4,7 @@
 import { AppCheckError } from '../errors';
 import { base64Decode, base64UrlEncode, concatBytes, equalBytes, pemToDer, utf8, utf8Decode } from '../util/bytes';
 import { importEcPublicKey, sha256, src, verifyEcdsa } from '../util/crypto';
+import { settleWithin } from '../util/deadline';
 import { TAG, decodeOid, derChildren, expectTag, parseDer } from '../util/der';
 import { checkP256Algorithm, checkP256Point } from '../util/p256';
 import { ecPointFromSpki } from '../util/x509';
@@ -70,6 +71,7 @@ export interface ServiceAccountKey {
   client_email: string;
   /** PKCS #8 PEM. */
   private_key: string;
+  /** Where the key is exchanged for access tokens: an https URL. Defaults to Google's token endpoint. */
   token_uri?: string;
 }
 
@@ -159,6 +161,11 @@ const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const DECODE_URL = 'https://playintegrity.googleapis.com/v1/';
 /** Timeout of each call to Google. */
 const FETCH_TIMEOUT_MS = 10_000;
+/** How long a token exchange counts as under way: its timeout, plus a margin. */
+const TOKEN_EXCHANGE_MS = FETCH_TIMEOUT_MS + 5_000;
+/** Lengths A256GCM takes (RFC 7518, 5.3): a 96-bit IV and a 128-bit authentication tag. */
+const GCM_IV_BYTES = 12;
+const GCM_TAG_BYTES = 16;
 /** Access tokens are renewed this long before Google says they expire. */
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60 * 1000;
 /** Longest integrity token accepted; anything longer is refused before any decoding. */
@@ -193,10 +200,13 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
   private readonly decryptionKey: Uint8Array;
   /** SubjectPublicKeyInfo of the key Google signs the app's tokens with. */
   private readonly verificationKey: Uint8Array;
-  /** Both keys, imported on first use. */
-  private keys?: { unwrap: CryptoKey; verify: CryptoKey };
+  /** Both keys, imported once, on first use: concurrent first requests share the import. */
+  private keys?: Promise<{ unwrap: CryptoKey; verify: CryptoKey }>;
 
   constructor(keys: PlayIntegrityResponseKeys) {
+    if (keys === null || typeof keys !== 'object' || Array.isArray(keys)) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.responseKeys must be an object');
+    }
     let decryptionKey: Uint8Array | undefined;
     let verificationKey: Uint8Array | undefined;
     try {
@@ -220,9 +230,8 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
     this.verificationKey = verificationKey;
   }
 
-  /** Imports both keys once. A verification key that passed the constructor's checks and still cannot be imported is `misconfigured`. */
+  /** Imports both keys. A verification key that passed the constructor's checks and still cannot be imported is `misconfigured`. */
   private async importKeys(): Promise<{ unwrap: CryptoKey; verify: CryptoKey }> {
-    if (this.keys) return this.keys;
     let verify: CryptoKey;
     try {
       verify = await importEcPublicKey(this.verificationKey, 'P-256');
@@ -232,12 +241,11 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
       });
     }
     const unwrap = await crypto.subtle.importKey('raw', src(this.decryptionKey), 'AES-KW', false, ['unwrapKey']);
-    this.keys = { unwrap, verify };
-    return this.keys;
+    return { unwrap, verify };
   }
 
   async decode(token: string): Promise<IntegrityVerdict> {
-    const keys = await this.importKeys();
+    const keys = await (this.keys ??= this.importKeys());
     const rejected = (reason: string) => new AppCheckError('attestation_rejected', `integrity token ${reason}`);
     // JWE compact serialization, each part base64url:
     // protected header . encrypted content key . IV . ciphertext . authentication tag
@@ -247,7 +255,13 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
     let jws: string;
     try {
       const header = JSON.parse(utf8Decode(base64Decode(parts[0])));
-      if (header?.alg !== 'A256KW' || header?.enc !== 'A256GCM' || header?.zip !== undefined) throw new Error('header');
+      // `crit` names extensions the recipient must understand (RFC 7516, 4.1.13): none are.
+      if (header?.alg !== 'A256KW' || header?.enc !== 'A256GCM' || header?.zip !== undefined || header?.crit !== undefined) {
+        throw new Error('header');
+      }
+      const iv = base64Decode(parts[2]);
+      const tag = base64Decode(parts[4]);
+      if (iv.length !== GCM_IV_BYTES || tag.length !== GCM_TAG_BYTES) throw new Error('lengths');
       const contentKey = await crypto.subtle.unwrapKey(
         'raw',
         src(base64Decode(parts[1])),
@@ -260,13 +274,13 @@ export class LocalIntegrityDecoder implements IntegrityTokenDecoder {
       const plaintext = await crypto.subtle.decrypt(
         {
           name: 'AES-GCM',
-          iv: src(base64Decode(parts[2])),
+          iv: src(iv),
           // The protected header, exactly as transmitted, is the additional authenticated data.
           additionalData: src(utf8(parts[0])),
           tagLength: 128,
         },
         contentKey,
-        src(concatBytes(base64Decode(parts[3]), base64Decode(parts[4]))),
+        src(concatBytes(base64Decode(parts[3]), tag)),
       );
       jws = utf8Decode(new Uint8Array(plaintext));
     } catch {
@@ -303,8 +317,12 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
   private readonly serviceAccount?: ServiceAccountKey;
   /** The access token last obtained with the service account, and when to renew it (Unix ms). */
   private accessToken?: { value: string; renewAt: number };
-  /** A token exchange under way, which concurrent requests wait for. */
-  private pendingToken?: Promise<string>;
+  /**
+   * A token exchange under way, which concurrent requests wait for: when it started, and
+   * its outcome. It stops counting once `startedAt` is too far back, and nobody waits for
+   * it longer than that, so an exchange that never settles blocks no later request.
+   */
+  private pendingToken?: { startedAt: number; token: Promise<string> };
   /** The service account's private key, imported once. */
   private signingKey?: CryptoKey;
   /** With `maxDecodesPerMinute`: the decodes that may still be made, and when that was last brought up to date (Unix ms). */
@@ -314,6 +332,15 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
     private readonly options: PlayIntegrityGoogleApi,
     private readonly now: () => number,
   ) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new AppCheckError('misconfigured', 'playIntegrity.googleApi must be an object');
+    }
+    for (const name of ['fetch', 'getAccessToken'] as const) {
+      const value: unknown = options[name];
+      if (value !== undefined && value !== null && typeof value !== 'function') {
+        throw new AppCheckError('misconfigured', `playIntegrity.googleApi.${name} must be a function`);
+      }
+    }
     this.fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     const limit = options.maxDecodesPerMinute;
     if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 1)) {
@@ -386,12 +413,22 @@ export class GoogleIntegrityDecoder implements IntegrityTokenDecoder {
       }
       return { value, cached: false };
     }
-    if (this.accessToken && this.accessToken.renewAt > this.now()) return { value: this.accessToken.value, cached: true };
+    const now = this.now();
+    if (this.accessToken && this.accessToken.renewAt > now) return { value: this.accessToken.value, cached: true };
     // Concurrent requests share one token exchange.
-    this.pendingToken ??= this.exchangeServiceAccountToken().finally(() => {
-      this.pendingToken = undefined;
-    });
-    return { value: await this.pendingToken, cached: false };
+    let pending = this.pendingToken && now - this.pendingToken.startedAt < TOKEN_EXCHANGE_MS ? this.pendingToken : undefined;
+    if (!pending) {
+      const started = { startedAt: now, token: this.exchangeServiceAccountToken() };
+      // Only its own entry: a later exchange may have taken the place of one that hung.
+      const clear = () => {
+        if (this.pendingToken === started) this.pendingToken = undefined;
+      };
+      started.token.then(clear, clear);
+      this.pendingToken = pending = started;
+    }
+    const settled = await settleWithin(pending.token, TOKEN_EXCHANGE_MS - (now - pending.startedAt));
+    if (!settled) throw new AppCheckError('provider_unavailable', 'the service account token exchange did not finish');
+    return { value: settled.value, cached: false };
   }
 
   /** OAuth 2.0 JWT bearer grant (RFC 7523) with the service account's key. */
@@ -465,8 +502,13 @@ function parseServiceAccount(value: string | ServiceAccountKey | undefined): Ser
       account = undefined;
     }
   }
-  const candidate = account as Partial<ServiceAccountKey> | undefined;
-  if (!candidate || typeof candidate.client_email !== 'string' || typeof candidate.private_key !== 'string') {
+  const candidate = account as Partial<ServiceAccountKey> | null | undefined;
+  if (
+    !candidate ||
+    typeof candidate.client_email !== 'string' ||
+    candidate.client_email === '' ||
+    typeof candidate.private_key !== 'string'
+  ) {
     throw new AppCheckError(
       'misconfigured',
       'playIntegrity.googleApi needs serviceAccount (the key file JSON, with client_email and private_key) or getAccessToken',
@@ -479,7 +521,13 @@ function parseServiceAccount(value: string | ServiceAccountKey | undefined): Ser
       cause: error,
     });
   }
-  return { client_email: candidate.client_email, private_key: candidate.private_key, token_uri: candidate.token_uri };
+  // The signed assertion that buys access tokens goes there: never in the clear, and to a URL
+  // `fetch` takes, so a bad one is reported here and not by the first attestation.
+  const tokenUri: unknown = candidate.token_uri ?? undefined;
+  if (tokenUri !== undefined && !(typeof tokenUri === 'string' && URL.parse(tokenUri)?.protocol === 'https:')) {
+    throw new AppCheckError('misconfigured', 'playIntegrity.googleApi.serviceAccount.token_uri must be an https URL');
+  }
+  return { client_email: candidate.client_email, private_key: candidate.private_key, token_uri: tokenUri };
 }
 
 /**

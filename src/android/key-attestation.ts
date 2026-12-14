@@ -5,6 +5,7 @@
 import { AttestationError } from '../ios/attestation';
 import { equalBytes, utf8Decode } from '../util/bytes';
 import { TAG, decodeBoolean, decodeSmallInteger, derChildren, expectTag, parseDer, type DerElement } from '../util/der';
+import { checkP256Point } from '../util/p256';
 import { isSignedBy, parseCertificate, parseName, type Certificate } from '../util/x509';
 
 // OIDs are paths in a global naming tree; `decodeOid` explains the numbering.
@@ -216,6 +217,11 @@ export async function verifyKeyAttestation(input: KeyAttestationInput): Promise<
 
   const leaf = path[0];
   if (leaf.curve?.name !== 'P-256') throw new AttestationError('attested key is not an EC P-256 key');
+  try {
+    checkP256Point(leaf.publicKey);
+  } catch {
+    throw new AttestationError('attested key is not an uncompressed point on P-256');
+  }
   let keyDescription: KeyDescription;
   try {
     keyDescription = parseKeyDescription(leaf.extensions.get(OID_KEY_DESCRIPTION)!.value);

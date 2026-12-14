@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, verify as nodeVerify } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   MemoryStore,
   createAppCheck,
@@ -348,6 +348,15 @@ describe('Play Integrity, decoded locally', () => {
       });
     }
 
+    // The same bytes split elsewhere: A256GCM has a 96-bit IV and a 128-bit tag, nothing else.
+    const sealed = [...base64Decode(parts[3]), ...base64Decode(parts[4])];
+    const split = (at: number) => [Uint8Array.from(sealed.slice(0, at)), Uint8Array.from(sealed.slice(at))].map(base64UrlEncode);
+    expect(split(sealed.length - 16)).toEqual([parts[3], parts[4]]);
+    for (const at of [sealed.length - 12, sealed.length - 17]) {
+      const integrityToken = [parts[0], parts[1], parts[2], ...split(at)].join('.');
+      await expect(service.attestAndroidPlayIntegrity({ ...input, integrityToken })).rejects.toMatchObject({ code: 'attestation_rejected' });
+    }
+
     // Corrupted tokens: never accepted, never an internal error.
     let seed = 7;
     const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
@@ -652,6 +661,33 @@ describe('Play Integrity, decoded by Google', () => {
     expect(google.calls.filter((call) => call.startsWith('oauth2')).length).toBe(2);
   });
 
+  it('starts a new token exchange when one never settles, and keeps nobody waiting for it', async () => {
+    let hang = true;
+    const google = fakeGoogle((url) => (hang && url.host === 'oauth2.googleapis.com' ? (new Promise<never>(() => undefined) as never) : undefined));
+    const service = build({ responseKeys: undefined, googleApi: { serviceAccount, fetch: google.fetch } });
+    const started = clock;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Two requests share the exchange, whose request was cancelled: it never answers.
+      const stuck = [await attest(service, { edit: standard, token: google.token }), await attest(service, { edit: standard, token: google.token })];
+      const outcomes = Promise.allSettled(stuck.map((attempt) => attempt.result));
+      // Both are waiting once each has set its own deadline.
+      while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(16_000);
+      for (const outcome of await outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'provider_unavailable', status: 503 } });
+      expect(google.calls).toEqual(['oauth2.googleapis.com/token']);
+
+      // Later requests do not wait for it either: they exchange again.
+      hang = false;
+      clock += 16_000;
+      await expect((await attest(service, { edit: standard, token: google.token })).result).resolves.toBeDefined();
+      expect(google.calls.filter((call) => call.startsWith('oauth2')).length).toBe(2);
+    } finally {
+      clock = started;
+      vi.useRealTimers();
+    }
+  });
+
   it('accepts an access token from the caller instead of a service account', async () => {
     const google = fakeGoogle();
     let asked = 0;
@@ -849,6 +885,22 @@ describe('Choosing the Android flow', () => {
     for (const private_key of ['not a key', ecPrivateKey, pkcs1]) {
       misconfigured({ responseKeys: undefined, googleApi: { serviceAccount: { client_email: 'integrity@example.iam.gserviceaccount.com', private_key } } });
     }
+    // A service account that could only fail at the first attestation, or send its assertion in the clear.
+    const account = { client_email: 'integrity@example.iam.gserviceaccount.com', private_key: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+    for (const token_uri of ['http://oauth2.googleapis.com/token', 'oauth2.googleapis.com/token', 'not a url', '', 42 as never, {} as never]) {
+      expect(() => build({ responseKeys: undefined, googleApi: { serviceAccount: { ...account, token_uri } } }), String(token_uri)).toThrow(
+        expect.objectContaining({ code: 'misconfigured', message: expect.stringContaining('token_uri') }),
+      );
+    }
+    for (const token_uri of [undefined, null as never, 'https://oauth2.googleapis.com/token']) {
+      expect(() => build({ responseKeys: undefined, googleApi: { serviceAccount: { ...account, token_uri } } })).not.toThrow();
+    }
+    misconfigured({ responseKeys: undefined, googleApi: { serviceAccount: { ...account, client_email: '' } } });
+    misconfigured({ responseKeys: undefined, googleApi: { getAccessToken: 'token' as never } });
+    misconfigured({ responseKeys: undefined, googleApi: { getAccessToken: async () => 'x', fetch: 'fetch' as never } });
+    misconfigured({ responseKeys: undefined, googleApi: 'service-account.json' as never });
+    misconfigured({ responseKeys: undefined, googleApi: [] as never });
+    misconfigured({ responseKeys: 'keys' as never });
     for (const maxDecodesPerMinute of [0, -1, 1.5, Number.NaN, '60' as never]) {
       misconfigured({ responseKeys: undefined, googleApi: { getAccessToken: async () => 'x', maxDecodesPerMinute } });
     }

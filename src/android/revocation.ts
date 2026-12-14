@@ -1,5 +1,6 @@
 import { AppCheckError } from '../errors';
 import type { AppCheckStore } from '../store';
+import { settleWithin } from '../util/deadline';
 
 /** Google's list of revoked and suspended attestation certificates: `{ entries: { <serial>: { status, ... } } }`. */
 const STATUS_URL = 'https://android.googleapis.com/attestation/status';
@@ -18,6 +19,8 @@ const MAX_ATTESTATION_COPY_AGE_MS = STORE_TTL_SECONDS * 1000;
 const REFRESH_JITTER_MS = 10 * 60 * 1000;
 /** A hung download must not hold an attestation request open. */
 const FETCH_TIMEOUT_MS = 10_000;
+/** How long a download counts as under way: its timeout, plus a margin. */
+const PENDING_MS = FETCH_TIMEOUT_MS + 5_000;
 
 /** A downloaded list, as kept in the store (JSON). */
 interface Snapshot {
@@ -57,8 +60,8 @@ export class RevocationList {
    * The download this instance has under way, if any: when it started, and a promise that
    * resolves (it never rejects) when it is over. Concurrent requests keep using the copy
    * they have, or wait for this download when they have none, instead of starting more.
-   * It stops counting once `startedAt` is too far back, so a download that never settles
-   * cannot block refreshes.
+   * It stops counting once `startedAt` is too far back, and nobody waits for it longer than
+   * that, so a download that never settles blocks neither refreshes nor the requests waiting.
    */
   private pending?: { startedAt: number; done: Promise<void> };
   /** When a download last failed while no copy was available, to back off from retrying. */
@@ -94,8 +97,7 @@ export class RevocationList {
       }
     }
 
-    // A download counts as under way until its timeout, plus a margin, has passed.
-    let pending = this.pending && nowMs - this.pending.startedAt < FETCH_TIMEOUT_MS + 5_000 ? this.pending : undefined;
+    let pending = this.pending && nowMs - this.pending.startedAt < PENDING_MS ? this.pending : undefined;
     if (this.current && pending) return this.view(nowMs);
     if (!pending) {
       if (!this.current && this.failedWithoutCopyAt !== undefined && nowMs - this.failedWithoutCopyAt < RETRY_AFTER_SECONDS * 1000) {
@@ -107,7 +109,7 @@ export class RevocationList {
       });
       this.pending = pending = started;
     }
-    await pending.done;
+    await settleWithin(pending.done, PENDING_MS - (nowMs - pending.startedAt));
     // Without any copy there is nothing to check revocation against: fail closed.
     if (!this.current) {
       throw new AppCheckError('provider_unavailable', 'attestation status list could not be fetched', { cause: this.failure });
@@ -166,10 +168,13 @@ export class RevocationList {
     });
     if (!response.ok) throw new Error(`status list returned ${response.status}`);
     const body = (await response.json()) as { entries?: Record<string, { status?: string }> };
-    if (!body.entries || typeof body.entries !== 'object') throw new Error('status list is malformed');
+    if (!body?.entries || typeof body.entries !== 'object' || Array.isArray(body.entries)) {
+      throw new Error('status list is malformed');
+    }
     // Every listed certificate is REVOKED or SUSPENDED; neither may be trusted.
     const serials = Object.keys(body.entries).map(normalizeSerial);
-    const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get('cache-control') ?? '')?.[1] ?? MAX_FRESH_SECONDS);
+    // The directive itself, in any case: not the tail of another one's name.
+    const maxAge = Number(/(?:^|[\s,])max-age=(\d+)/i.exec(response.headers.get('cache-control') ?? '')?.[1] ?? MAX_FRESH_SECONDS);
     // A cached copy may already be hours old when it arrives.
     const age = Number(response.headers.get('age') ?? 0) || 0;
     const freshSeconds = Math.min(MAX_FRESH_SECONDS, Math.max(MIN_FRESH_SECONDS, maxAge - age));

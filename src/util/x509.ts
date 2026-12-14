@@ -28,6 +28,9 @@ const OID_KEY_USAGE = '2.5.29.15';
 /** The extensions `verifyCertificateChain` acts on; any other one marked critical fails the chain (RFC 5280, 4.2). */
 const UNDERSTOOD_CRITICAL_EXTENSIONS = new Set([OID_BASIC_CONSTRAINTS, OID_KEY_USAGE]);
 
+/** Decodes distinguished name values. Not fatal: a name this library cannot read is one it does not match. */
+const nameDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
 /** Supported named curves by OID; `size` is the length of a coordinate (and of r and s) in bytes. */
 const CURVES: Record<string, { name: EcCurve; size: number }> = {
   '1.2.840.10045.3.1.7': { name: 'P-256', size: 32 }, // prime256v1 (ANSI X9.62), also secp256r1
@@ -129,8 +132,10 @@ export function parseCertificate(der: Uint8Array): Certificate {
   }
 
   const extensions = new Map<string, { critical: boolean; value: Uint8Array }>();
+  let extensionBlocks = 0;
   for (; index < fields.length; index++) {
     if (fields[index].tag !== 0xa3) continue; // [3] extensions
+    if (++extensionBlocks > 1) throw new Error('X.509: duplicate extensions field');
     const list = expectTag(parseDer(fields[index].value), TAG.SEQUENCE, 'Extensions');
     for (const extension of derChildren(list.value)) {
       const parts = derChildren(expectTag(extension, TAG.SEQUENCE, 'Extension').value);
@@ -237,11 +242,10 @@ function isReasonableRsaKey(publicKey: Uint8Array): boolean {
  */
 export function parseName(name: Uint8Array): Map<string, string> {
   const attributes = new Map<string, string>();
-  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   for (const set of derChildren(expectTag(parseDer(name), TAG.SEQUENCE, 'Name').value)) {
     for (const attribute of derChildren(set.value)) {
       const [type, value] = derChildren(attribute.value);
-      if (type?.tag === TAG.OID && value) attributes.set(decodeOid(type.value), decoder.decode(value.value));
+      if (type?.tag === TAG.OID && value) attributes.set(decodeOid(type.value), nameDecoder.decode(value.value));
     }
   }
   return attributes;
@@ -258,8 +262,9 @@ function allowsCertificateSigning(certificate: Certificate): boolean {
   const keyUsage = certificate.extensions.get(OID_KEY_USAGE);
   if (!keyUsage) return true;
   const bits = expectTag(parseDer(keyUsage.value), TAG.BIT_STRING, 'KeyUsage').value;
-  // bits[0] counts the unused bits of the last octet; keyCertSign is bit 5, i.e. 0x04 of the first octet.
-  return bits.length >= 2 && bits[0] <= 7 && (bits[1] & 0x04) !== 0;
+  // bits[0] counts the unused bits of the last octet; keyCertSign is bit 5, i.e. 0x04 of the
+  // first octet, which a lone octet with more than two unused bits does not reach.
+  return bits.length >= 2 && bits[0] <= 7 && (bits.length > 2 || bits[0] <= 2) && (bits[1] & 0x04) !== 0;
 }
 
 /**

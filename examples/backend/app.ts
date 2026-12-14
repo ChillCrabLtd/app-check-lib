@@ -22,8 +22,11 @@ export function createAppServer(appCheck: AppCheck): Server {
 
 async function route(appCheck: AppCheck, request: IncomingMessage, response: ServerResponse): Promise<void> {
   // Read the way `verifyRequest` and the clients read it: `.` and `..` segments resolved,
-  // and an empty query (a bare `?`) left out.
-  const url = new URL(request.url ?? '/', 'http://localhost');
+  // and an empty query (a bare `?`) left out. The target is appended to an origin, not
+  // resolved against one, so `//host/path` stays a path and never names another host.
+  const target = request.url ?? '/';
+  const url = target.startsWith('/') ? URL.parse(`http://localhost${target}`) : null;
+  if (!url) return send(response, appCheck.errorResult(new AppCheckError('invalid_request', 'request target is not a path')));
   const { pathname } = url;
 
   if (pathname.startsWith(EXCHANGE_PREFIX)) {

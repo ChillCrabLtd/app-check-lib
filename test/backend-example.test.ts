@@ -1,4 +1,4 @@
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppServer } from '../examples/backend/app.ts';
@@ -141,6 +141,25 @@ describe('example backend (node:http)', () => {
 
     expect((await post('/app-check/nope', {})).status).toBe(404);
     expect((await fetch(`${base}/elsewhere`)).status).toBe(404);
+  });
+
+  it('reads the request target as a path, whatever it looks like', async () => {
+    // Two leading slashes do not name another host, and a target no URL can hold is no server error.
+    for (const path of ['//evil.example/api/hello', '//[bad', '//api/hello']) {
+      const response = await fetch(base + path);
+      expect([path, response.status, ((await response.json()) as any).error.code]).toEqual([path, 404, 'not_found']);
+    }
+    // An absolute-form target, which a client's URL parser would not send.
+    const { hostname, port } = new URL(base);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), hostname, () => socket.write('GET http://evil.example/api/hello HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n'));
+      let received = '';
+      socket.on('data', (chunk) => (received += chunk));
+      socket.on('end', () => resolve(received));
+      socket.on('error', reject);
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    expect(answer).toContain('"invalid_request"');
   });
 });
 

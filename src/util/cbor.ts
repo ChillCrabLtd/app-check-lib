@@ -68,6 +68,8 @@ function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: 
     case 0: // unsigned integer
       return { value: argument, end: offset };
     case 1: // negative integer, -1 - argument
+      // One below the largest argument is the last value a number still holds exactly.
+      if (argument === Number.MAX_SAFE_INTEGER) throw new Error('CBOR: integer too large');
       return { value: -1 - argument, end: offset };
     case 2: // byte string
     case 3: { // text string (UTF-8)
@@ -87,8 +89,8 @@ function decodeItem(bytes: Uint8Array, offset: number, depth: number): { value: 
       }
       return { value: items, end: offset };
     }
-    case 5: { // map of `argument` key-value pairs
-      if (argument > bytes.length - offset) throw new Error('CBOR: unexpected end');
+    case 5: { // map of `argument` key-value pairs, each at least two bytes
+      if (argument * 2 > bytes.length - offset) throw new Error('CBOR: unexpected end');
       const map = new Map<string | number, CborValue>();
       for (let i = 0; i < argument; i++) {
         const key = decodeItem(bytes, offset, depth + 1);
