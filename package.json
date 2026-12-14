@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/ChillCrabLtd/app-check-lib.git"
   },
-  "homepage": "https://github.com/ChillCrabLtd/app-check-lib#readme",
+  "homepage": "https://chillcrabltd.github.io/app-check-lib/",
   "bugs": {
     "url": "https://github.com/ChillCrabLtd/app-check-lib/issues"
   },
@@ -64,9 +64,9 @@
   },
   "devDependencies": {
     "@peculiar/x509": "^3.1.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "reflect-metadata": "^0.2.2",
-    "tsdown": "^0.23.8",
+    "tsdown": "^0.23.10",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
