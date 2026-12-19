@@ -1,4 +1,4 @@
-# Local secrets for `npm run dev` (the `dev` environment). Copy to .dev.vars; never commit it.
+# Local secrets for `bun run dev` (the `dev` environment). Copy to .dev.vars; never commit it.
 # Lines here also override the vars in wrangler.jsonc, for local runs only. Until the values
 # marked "required" are set, every route answers 500 misconfigured and the log says why.
 

@@ -119,9 +119,9 @@ Repository đi kèm một backend hoàn chỉnh bạn có thể chạy ngay trê
 
 ```bash
 git clone https://github.com/ChillCrabLtd/app-check-lib.git
-cd app-check-lib && npm install
+cd app-check-lib && bun install
 cp examples/backend/.env.example examples/backend/.env   # sau đó điền thông tin cấu hình
-npm run example:backend
+bun run example:backend
 ```
 
 Backend này phục vụ các route trao đổi dưới `/app-check/` và một API nhỏ được bảo vệ dưới `/api/`. Hãy trỏ client iOS hoặc Android tham khảo vào đó, hoặc dùng một [debug token](/app-check-lib/vi/guide/testing/#debug-token) từ simulator.

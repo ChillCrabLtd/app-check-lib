@@ -119,9 +119,9 @@ function send(res: ServerResponse, result: AppCheckHttpResult): void {
 
 ```bash
 git clone https://github.com/ChillCrabLtd/app-check-lib.git
-cd app-check-lib && npm install
+cd app-check-lib && bun install
 cp examples/backend/.env.example examples/backend/.env   # 复制后填入配置
-npm run example:backend
+bun run example:backend
 ```
 
 它会在 `/app-check/` 下提供交换路由，并在 `/api/` 下提供一个简单的受保护 API。你可以将 iOS 或 Android 参考客户端指向该地址，或在模拟器中通过[调试令牌](/app-check-lib/zh-cn/guide/testing/#调试令牌)进行测试。

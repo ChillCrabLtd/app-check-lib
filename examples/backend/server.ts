@@ -1,4 +1,4 @@
-// Example backend: `npm run example:backend` from the repository root (builds the
+// Example backend: `bun run example:backend` from the repository root (builds the
 // library, then runs this file with Node's built-in TypeScript support), with the
 // settings below in the environment or in examples/backend/.env (see .env.example).
 

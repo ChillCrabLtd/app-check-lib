@@ -119,9 +119,9 @@ function send(res: ServerResponse, result: AppCheckHttpResult): void {
 
 ```bash
 git clone https://github.com/ChillCrabLtd/app-check-lib.git
-cd app-check-lib && npm install
+cd app-check-lib && bun install
 cp examples/backend/.env.example examples/backend/.env   # 内容を入力してください
-npm run example:backend
+bun run example:backend
 ```
 
 `/app-check/` 配下で交換ルートを、`/api/` 配下で保護された小さなAPIを提供します。iOSまたはAndroidのリファレンスクライアントの接続先に向けるか、シミュレータから[デバッグトークン](/app-check-lib/ja/guide/testing/#デバッグトークン)を使って試せます。

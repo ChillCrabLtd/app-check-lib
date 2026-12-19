@@ -119,9 +119,9 @@ El repositorio incluye un backend completo que puedes ejecutar en local:
 
 ```bash
 git clone https://github.com/ChillCrabLtd/app-check-lib.git
-cd app-check-lib && npm install
+cd app-check-lib && bun install
 cp examples/backend/.env.example examples/backend/.env   # luego complétalo
-npm run example:backend
+bun run example:backend
 ```
 
 Expone las rutas de intercambio bajo `/app-check/` y una pequeña API protegida bajo `/api/`. Apunta el cliente de referencia de iOS o Android hacia él, o utiliza un [token de depuración](/app-check-lib/es/guide/testing/#tokens-de-depuración) desde un simulador.

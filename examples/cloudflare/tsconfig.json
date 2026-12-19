@@ -1,5 +1,5 @@
 {
-  // `npm run types` generates worker-configuration.d.ts (Env and the Workers runtime) from wrangler.jsonc.
+  // `bun run types` generates worker-configuration.d.ts (Env and the Workers runtime) from wrangler.jsonc.
   "compilerOptions": {
     "target": "ES2024",
     "module": "ESNext",

@@ -37,6 +37,7 @@
     "examples/cloudflare/wrangler.jsonc",
     "examples/cloudflare/package.json",
     "examples/cloudflare/tsconfig.json",
+    "examples/cloudflare/bunfig.toml",
     "examples/cloudflare/.dev.vars.example",
     "examples/android/*.kt",
     "examples/ios/*.swift",
@@ -47,9 +48,9 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.build.json",
     "test": "vitest run",
-    "example:backend": "npm run build && node --env-file-if-exists=examples/backend/.env examples/backend/server.ts",
-    "prepare": "npm run build",
-    "prepublishOnly": "npm run typecheck && npm test"
+    "example:backend": "bun run build && node --env-file-if-exists=examples/backend/.env examples/backend/server.ts",
+    "prepare": "bun run build",
+    "prepublishOnly": "bun run typecheck && bun run test"
   },
   "keywords": [
     "app-attest",
@@ -59,6 +60,7 @@
     "app-check",
     "nodejs"
   ],
+  "packageManager": "bun@1.4.5",
   "engines": {
     "node": ">=26.14.0"
   },
@@ -68,6 +70,7 @@
     "reflect-metadata": "^0.2.2",
     "tsdown": "^0.23.10",
     "typescript": "^7.0.2",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   },
   "publishConfig": {

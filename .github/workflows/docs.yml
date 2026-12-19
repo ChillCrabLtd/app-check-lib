@@ -31,12 +31,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json # `packageManager`
       - uses: actions/configure-pages@v6
-      - run: npm ci
+      - run: bun install --frozen-lockfile
         working-directory: docs
-      - run: npm run build # dead links fail the build
+      - run: bun run build # dead links fail the build
         working-directory: docs
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -6,21 +6,21 @@
 //   dev (`--env dev`): builds run from Xcode or Android Studio, simulators and emulators
 //     (debug tokens); on workers.dev, so test phones reach it over HTTPS without a tunnel.
 //
-// package.json links the library from this repository (`file:../..`, built by `npm run build`
+// package.json links the library from this repository (`link:../..`, a symlink, built by `bun run build`
 // at the root); in your own project, depend on the published `@chillcrab/app-check` instead.
 //
 // Run locally (from examples/cloudflare):
-//   npm install
+//   bun install
 //   cp .dev.vars.example .dev.vars        # local secrets, never committed
-//   npm run db:migrate:local
-//   npm run dev                           # http://localhost:8787, `dev` environment
+//   bun run db:migrate:local
+//   bun run dev                           # http://localhost:8787, `dev` environment
 //
-// Deploy (after `npx wrangler login`), for each environment (omit `--env dev` for production):
-//   npx wrangler d1 create app-check-dev  # then set its database_id below
-//   npx wrangler d1 migrations apply DB --remote --env dev
-//   npx wrangler deploy --env dev --secrets-file secrets.dev.json
+// Deploy (after `bunx wrangler login`), for each environment (omit `--env dev` for production):
+//   bunx wrangler d1 create app-check-dev # then set its database_id below
+//   bunx wrangler d1 migrations apply DB --remote --env dev
+//   bunx wrangler deploy --env dev --secrets-file secrets.dev.json
 //     The first deploy takes the secrets listed in `secrets.required` from that file
-//     ({ "APP_CHECK_SECRET": "…", … }; never committed); later, `npx wrangler secret put NAME --env dev`.
+//     ({ "APP_CHECK_SECRET": "…", … }; never committed); later, `bunx wrangler secret put NAME --env dev`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "app-check-api",

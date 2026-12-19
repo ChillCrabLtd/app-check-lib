@@ -20,6 +20,9 @@ jobs:
         with:
           node-version-file: .nvmrc # Node 26.14.0 (LTS), includes npm 11+ for OIDC Trusted Publishing
           package-manager-cache: false # no dependency cache in the release job
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json # `packageManager`
 
       - name: Verify tag matches package.json version
         shell: bash
@@ -53,10 +56,11 @@ jobs:
 
       # Scripts are skipped so `prepare` and `prepublishOnly` do not repeat CI;
       # no dependency needs an install script.
-      - run: npm ci --ignore-scripts
-      - run: npm run build
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run build
       - run: node scripts/smoke.mjs # check the exact build being published
 
+      # Published with npm, not Bun: Trusted Publishing (OIDC) needs the npm CLI.
       # Trusted Publishing adds provenance automatically for public repositories.
       - name: Publish to npm
         shell: bash
